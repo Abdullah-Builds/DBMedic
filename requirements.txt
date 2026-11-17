@@ -1,0 +1,17 @@
+fastapi
+uvicorn[standard]
+langgraph
+langchain
+langchain-openai
+openai
+sqlalchemy
+psycopg[binary]
+pandas
+scikit-learn
+elasticsearch
+locust
+docker
+python-dotenv
+pydantic
+pytest
+httpx

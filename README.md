@@ -1,14 +1,47 @@
 # DBMedic
 
-Build a Docker-based PostgreSQL self-healing platform where database incidents are detected through ELK, investigated autonomously by an LLM agent, reproduced and fixed in an isolated PostgreSQL sandbox, and then safely deployed to the main database after successful verification.
+AI-Powered Autonomous PostgreSQL Self-Healing Platform.
 
-Implementation Pipeline 
-1. Docker + PostgreSQL: Get the Olist database running in the main container.
-2. ELK integration: Collect PostgreSQL logs and metrics and view them in Kibana.
-3. Fault injection: Generate controlled errors and performance incidents.
-4. Incident pipeline: Trigger FastAPI when relevant alerts occur.
-5. AI agent: Connect LangGraph to Elasticsearch and PostgreSQL diagnostic tools.
-6. Sandbox: Create a second PostgreSQL container and reproduce incident states.
-7. Remediation: Execute and verify fixes in the sandbox.
-8. Deployment controller: Apply verified fixes to the main database.
-9. Evaluation: Measure diagnosis accuracy, recovery success and safety
+## Technology Stack
+
+- Python 3.12
+- PostgreSQL 17
+- Docker and Docker Compose
+- FastAPI
+- LangGraph
+- OpenAI GPT API
+- SQLAlchemy and Psycopg
+- ELK Stack
+- Pandas and Scikit-learn
+- Locust
+
+## Project Architecture
+
+- api: FastAPI backend
+- agents: LangGraph autonomous agent
+- database: PostgreSQL connectivity
+- monitoring: ELK integration
+- incident_detection: Incident detection
+- sandbox: Isolated PostgreSQL environments
+- remediation: Automated database repairs
+- verification: Fix validation
+- workload: Workload generation
+- fault_injection: Incident simulation
+
+## Setup
+
+Create a virtual environment:
+
+    python -m venv .venv
+
+Activate it and install dependencies:
+
+    pip install -r requirements.txt
+
+Run the API:
+
+    uvicorn src.dbmedic.main:app --reload
+
+API documentation:
+
+    http://localhost:8000/docs
