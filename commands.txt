@@ -1,0 +1,19 @@
+# Start PostgreSQL
+docker compose --env-file .env -f docker/postgres/docker-compose.yml up -d
+
+# Build and start (if needed)
+docker compose --env-file .env -f docker/postgres/docker-compose.yml up --build -d
+
+# Check status
+docker compose --env-file .env -f docker/postgres/docker-compose.yml ps
+
+# View logs
+docker compose --env-file .env -f docker/postgres/docker-compose.yml logs -f
+
+# Stop PostgreSQL
+docker compose --env-file .env -f docker/postgres/docker-compose.yml down
+
+#View Tables in Exec
+psql -U admin -d Olist
+\du         see role
+\dt         see tables 

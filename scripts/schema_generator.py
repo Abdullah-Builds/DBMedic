@@ -1,14 +1,14 @@
+import glob
 import os
 import re
-import glob
-import pandas as pd
+from pathlib import Path
 
+import pandas as pd
 from dotenv import load_dotenv
+from pandas.errors import ParserError
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
-
-from pathlib import Path
-from dotenv import load_dotenv
+from sqlalchemy.exc import SQLAlchemyError
 
 # Project root = parent of scripts folder
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -132,9 +132,9 @@ def load_csv_files():
             print(f"Rows loaded: {len(df)}")
             print("Status: SUCCESS")
 
-        except Exception as error:
-            print(f"Status: FAILED")
-            print(f"Error: {error}")
+        except (SQLAlchemyError, ParserError, OSError, ValueError) as error:
+         print("Status: FAILED")
+         print(f"Error: {error}")
 
     print("\nCSV import process completed.")
 
