@@ -1,0 +1,111 @@
+
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.2
+    container_name: dbmedic-elasticsearch
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.17.2
+    container_name: dbmedic-kibana
+    restart: unless-stopped
+    depends_on:
+      - elasticsearch
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+    ports:
+      - "127.0.0.1:5601:5601"
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.17.2
+    container_name: dbmedic-logstash
+    restart: unless-stopped
+    depends_on:
+      - elasticsearch
+    ports:
+      - "127.0.0.1:5044:5044"
+    volumes:
+      - ../../configs/elk/logstash/pipeline:/usr/share/logstash/pipeline:ro
+
+  postgres:
+    image: postgres:16
+    container_name: postgres-db
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_MONITOR_USER: ${POSTGRES_MONITOR_USER:?Set POSTGRES_MONITOR_USER in .env}
+      POSTGRES_MONITOR_PASSWORD: ${POSTGRES_MONITOR_PASSWORD:?Set POSTGRES_MONITOR_PASSWORD in .env}
+
+    command:
+      - postgres
+      - -c
+      - logging_collector=on
+      - -c
+      - log_destination=stderr
+      - -c
+      - log_directory=/var/log/postgresql
+      - -c
+      - log_filename=postgresql-%Y-%m-%d_%H%M%S.log
+      - -c
+      - "log_line_prefix=%m [%p] %u@%d "
+      - -c
+      - log_min_duration_statement=250
+      - -c
+      - log_connections=on
+      - -c
+      - log_disconnections=on
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_checkpoints=on
+
+    ports:
+      - "${POSTGRES_PORT}:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - postgres_logs:/var/log/postgresql
+      - ./init-monitoring-user.sh:/docker-entrypoint-initdb.d/10-monitoring-user.sh:ro
+
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  elastic-agent:
+    image: docker.elastic.co/beats/elastic-agent:8.17.2
+    container_name: dbmedic-elastic-agent
+    restart: unless-stopped
+    user: root
+    depends_on:
+      - postgres
+      - logstash
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_MONITOR_USER: ${POSTGRES_MONITOR_USER:?Set POSTGRES_MONITOR_USER in .env}
+      POSTGRES_MONITOR_PASSWORD: ${POSTGRES_MONITOR_PASSWORD:?Set POSTGRES_MONITOR_PASSWORD in .env}
+      PGSSLMODE: disable
+    volumes:
+      - ../../configs/elk/elastic-agent/elastic-agent.yml:/usr/share/elastic-agent/elastic-agent.yml:ro
+      - postgres_logs:/var/log/postgresql:ro
+
+volumes:
+  postgres_data:
+  postgres_logs:
+  elasticsearch_data:
