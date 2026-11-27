@@ -59,3 +59,14 @@ The first PostgreSQL initialization creates a `pg_monitor` role from `POSTGRES_M
 Import `configs/elk/kibana/postgresql-dashboard.ndjson` in Kibana under **Stack Management → Saved Objects**. The dashboard shows recent PostgreSQL log events and activity metrics; filter `log.level: error` to focus on errors.
 
 This Compose ELK setup disables Elasticsearch authentication for local development. Ports 9200, 5601, and 5044 bind to loopback.
+
+## PostgreSQL fault injection
+
+Run faults independently against `MAIN_DATABASE_URL` or the PostgreSQL variables in `.env`. Every command requires `--confirm-main-db`. Schema-based faults use a temporary `dbmedic_fault_*` schema and remove it after the run. Transactions roll back; injected sessions close in cleanup.
+
+    python -m src.dbmedic.fault_injection.injector missing-index --confirm-main-db
+    python -m src.dbmedic.fault_injection.injector lock-contention --duration-seconds 3 --confirm-main-db
+    python -m src.dbmedic.fault_injection.injector long-transaction --duration-seconds 15 --confirm-main-db
+    python -m src.dbmedic.fault_injection.injector connection-saturation --connections 80 --duration-seconds 15 --confirm-main-db
+
+Connection saturation reserves five server slots by default; the requested count must fit current PostgreSQL capacity. Adjust with `--safety-slots` only when needed. Each run records configuration, target, symptoms, status, UTC times, and duration in `data/fault_injections/incidents.jsonl`.
