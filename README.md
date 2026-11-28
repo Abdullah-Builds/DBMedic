@@ -54,7 +54,7 @@ Ensure `.env` defines the PostgreSQL and monitoring values shown in `.env.exampl
 
 Endpoints: Elasticsearch `http://localhost:9200`, Kibana `http://localhost:5601`.
 
-The first PostgreSQL initialization creates a `pg_monitor` role from `POSTGRES_MONITOR_USER` and `POSTGRES_MONITOR_PASSWORD`. Existing `postgres_data` volumes skip initialization scripts; create that role and grant `pg_monitor` manually before starting Elastic Agent.
+The first PostgreSQL initialization creates a monitoring role from `POSTGRES_MONITOR_USER` and `POSTGRES_MONITOR_PASSWORD`, grants `pg_monitor`, and grants `SELECT` on `pg_stat_activity`, `pg_stat_database`, and `pg_stat_bgwriter`. Existing `postgres_data` volumes skip initialization scripts; apply those grants to the monitoring role manually before starting Elastic Agent.
 
 Import `configs/elk/kibana/postgresql-dashboard.ndjson` in Kibana under **Stack Management → Saved Objects**. The dashboard shows recent PostgreSQL log events and activity metrics; filter `log.level: error` to focus on errors.
 
