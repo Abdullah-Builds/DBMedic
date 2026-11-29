@@ -93,6 +93,20 @@ jobs:
           pg_isready -h localhost -p 5432 -U dbmedic
           psql -c "SELECT version();"
 
+      - name: Test investigation and MCP diagnostics
+        env:
+          PGHOST: localhost
+          PGUSER: dbmedic
+          PGPASSWORD: testpassword
+          PGDATABASE: dbmedic_test
+          DBMEDIC_TEST_DIAGNOSTIC_DSN: postgresql://dbmedic_diagnostic:fixture-password@localhost/dbmedic_test
+        run: |
+          python -m pip install -r requirements.txt
+          psql -v ON_ERROR_STOP=1 -c 'CREATE TABLE olist_orders_dataset (order_id text PRIMARY KEY, customer_id text)'
+          psql -v skip_password=1 -f docker/postgres/provision-diagnostic.psql
+          psql -v ON_ERROR_STOP=1 -c "ALTER ROLE dbmedic_diagnostic PASSWORD 'fixture-password'"
+          python -m pytest -q
+
       - name: Validate Docker Compose
         run: |
           if [ -f docker-compose.yml ]; then

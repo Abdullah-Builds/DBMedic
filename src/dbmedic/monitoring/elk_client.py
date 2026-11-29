@@ -21,6 +21,8 @@ def search_events(
     dataset: str | None = None,
     level: str | None = None,
     since: datetime | None = None,
+    until: datetime | None = None,
+    database: str | None = None,
     limit: int = 100,
 ) -> list[dict[str, Any]]:
     filters: list[dict[str, Any]] = []
@@ -31,6 +33,16 @@ def search_events(
     if since:
         filters.append({"range": {"@timestamp": {"gte": since.isoformat()}}})
 
+    if until:
+        filters.append({"range": {"@timestamp": {"lte": until.isoformat()}}})
+    if database:
+        filters.append({"bool": {"should": [
+            {"term": {field: database}} for field in (
+                "postgresql.log.database", "postgresql.log.database.keyword",
+                "postgresql.activity.database.name", "postgresql.database.name", "database.name",
+            )
+        ], "minimum_should_match": 1}})
+
     response = client.search(
         index=INDEX_PATTERN,
         query={"bool": {"filter": filters}},
@@ -39,7 +51,7 @@ def search_events(
         ignore_unavailable=True,
     )
     return [
-        {"id": hit.get("_id"), **hit.get("_source", {})}
+        {**hit.get("_source", {}), "id": hit.get("_id")}
         for hit in response.get("hits", {}).get("hits", [])
     ]
 

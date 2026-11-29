@@ -15,3 +15,5 @@ python-dotenv
 pydantic
 pytest
 httpx
+mcp>=1.26,<2
+pydantic-settings>=2.5.2,<3
