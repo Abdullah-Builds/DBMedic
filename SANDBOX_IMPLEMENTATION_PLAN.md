@@ -8,7 +8,7 @@ The current Compose stack runs PostgreSQL 16. The sandbox manager is a stub. The
 
 ## 1. Define the isolation boundary
 
-- Add a sandbox service to `docker/postgres/docker-compose.yml` using the same PostgreSQL major version as main. Give it a separate named data volume, health check, login, password and database. Publish only on loopback, default port 5433. Put it on a dedicated internal Docker network. Mount no main data, logs, credentials or Docker socket into it.
+- Add a sandbox service to `docker/postgres/docker-compose.yml` using the same PostgreSQL major version as main. Give it a separate named data volume, health check, login, password and database. Publish only on loopback, default port 5433. Put it on a dedicated Docker bridge network. The bridge supports the loopback port used by host clients. Mount no main data, logs, credentials or Docker socket into it.
 - Update `.env.example` so the Compose settings and sandbox URL agree. Keep ordinary main-stack startup working without requiring a sandbox password. An optional Compose override loaded only for sandbox commands is appropriate if variable interpolation would otherwise require sandbox secrets during main startup.
 - Run the manager on the host. Read main through a dedicated dump role with the necessary read privileges. Restore through the sandbox administrator. Give remediation clients a separate sandbox-only role with enough ownership to test fixes on restored objects.
 - Before any destructive operation, verify the selected Compose project and sandbox service, database name, authenticated role and sandbox cluster identity. Record the cluster identifier during trusted bootstrap via the sandbox container. Reject a target pointing at main, including through a host alias. Never fall back to main credentials or select a target from an incident record.
@@ -27,7 +27,7 @@ Expose `restore --snapshot ID` and `reset`. Restore produces a fresh working dat
 
 1. Serialize lifecycle operations with a sandbox-specific lock. Validate the target and archive checksum before changing any database.
 2. Restore into a newly created staging database on the sandbox cluster with pg_restore configured to stop on errors. Assign restored application objects to the sandbox experiment role. Refresh planner statistics and verify representative Olist tables, constraints, indexes and row counts against snapshot-consistent reference data where available.
-3. After validation, stop sandbox replay workers, disconnect clients from the sandbox working database and replace it with the staged copy. Keep the previous copy until promotion succeeds. Journal the rename steps so a process crash can be recovered on the next invocation. A failed staging restore must leave the prior working copy usable.
+3. After validation, stop sandbox replay workers, disconnect clients from the sandbox working database and replace it with the staged copy. Keep the previous copy until promotion succeeds. Perform both renames and the baseline update in one database transaction. Reap leftover staging and previous databases on the next restore. A failed staging restore must leave the prior working copy usable.
 4. Return the snapshot ID, database identity and readiness status. Avoid exposing credentials in manifests, command output or logs. Never reset by removing Compose volumes for the entire project.
 
 ## 4. Replay incidents with a remediation window

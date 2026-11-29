@@ -53,20 +53,32 @@ def connection_settings() -> tuple[str, dict[str, Any], dict[str, Any]]:
 
 
 class FaultInjector:
-    def __init__(self, record_path: Path = RECORD_PATH):
-        self.conninfo, self.connect_kwargs, self.target = connection_settings()
+    def __init__(self, record_path: Path = RECORD_PATH, *, connector=None, target=None):
+        self.connector = connector
+        if connector is None:
+            self.conninfo, self.connect_kwargs, self.target = connection_settings()
+        else:
+            self.target = target
         self.record_path = record_path
 
     def connect(
         self, *, statement_seconds: int = 10, lock_seconds: int = 5, **kwargs: Any
     ) -> psycopg.Connection:
-        original = conninfo_to_dict(self.conninfo).get("options", os.getenv("PGOPTIONS", ""))
+        if self.connector is None:
+            original = conninfo_to_dict(self.conninfo).get("options", os.getenv("PGOPTIONS", ""))
+        else:
+            original = ""
         options = (
             f"{original} -c statement_timeout={statement_seconds}s"
             f" -c lock_timeout={lock_seconds}s"
             f" -c idle_in_transaction_session_timeout={MAX_DURATION_SECONDS + 30}s"
         ).strip()
+        if self.connector is not None:
+            return self.connector(options=options, **kwargs)
         return psycopg.connect(self.conninfo, options=options, **(self.connect_kwargs | kwargs))
+
+    def hold(self, duration: int, symptoms: dict[str, Any]) -> None:
+        time.sleep(duration)
 
     def run(self, scenario: str, parameters: dict[str, Any]) -> dict[str, Any]:
         incident_id = str(uuid.uuid4())
@@ -108,7 +120,7 @@ class FaultInjector:
         return f"dbmedic_fault_{uuid.uuid4().hex[:12]}"
 
     @staticmethod
-    def populate_lab_table(conn: psycopg.Connection, schema: str) -> None:
+    def populate_lab_table(conn: psycopg.Connection, schema: str, rows: int = LAB_ROWS) -> None:
         table = sql.Identifier(schema, "incident_rows")
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         conn.execute(
@@ -121,7 +133,7 @@ class FaultInjector:
                 "INSERT INTO {} "
                 "SELECT n, n %% 1000, repeat('x', 64) FROM generate_series(1, %s) AS n"
             ).format(table),
-            (LAB_ROWS,),
+            (rows,),
         )
 
     def drop_lab_schema(self, schema: str, application_name: str) -> None:
@@ -211,15 +223,17 @@ class FaultInjector:
                         while time.monotonic() < deadline and not pending.done():
                             observed = observer.execute(
                                 "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
-                                "WHERE application_name = %s AND wait_event_type = 'Lock')",
-                                (contender_app,),
+                                "WHERE application_name = %s AND wait_event_type = 'Lock' "
+                                "AND %s = ANY(pg_blocking_pids(pid)))",
+                                (contender_app, holder.info.backend_pid),
                             ).fetchone()[0]
                             if observed:
                                 break
                             time.sleep(0.1)
                     if not observed:
                         raise TimeoutError("PostgreSQL did not report the expected lock wait")
-                    time.sleep(duration)
+                    self.hold(duration, {"wait_event_type": "Lock", "waiter": contender_app,
+                                         "holder_pid": holder.info.backend_pid})
                 finally:
                     # Closing the session rolls back the transaction and releases the waiter.
                     holder.close()
@@ -311,8 +325,7 @@ class FaultInjector:
             remaining_slots = client_slots - total
             if owned != requested or total < pressure_threshold or remaining_slots < safety_slots:
                 raise RuntimeError("Observed session count or connection pressure is outside the expected range")
-            time.sleep(parameters["duration_seconds"])
-            return {
+            symptoms = {
                 "opened_connections": len(connections),
                 "observed_connections": owned,
                 "total_connections": total,
@@ -322,6 +335,8 @@ class FaultInjector:
                 "minimum_usage_percent": MIN_CONNECTION_USAGE_PERCENT,
                 "cleanup": "injected sessions closed",
             }
+            self.hold(parameters["duration_seconds"], symptoms)
+            return symptoms
         finally:
             for conn in connections:
                 conn.close()

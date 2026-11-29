@@ -139,6 +139,13 @@ class Sandbox:
     def restore(self, snapshot_id):
         self.assert_sandbox()
         archive, manifest = self.snapshot(snapshot_id)
+        leftovers = self.sql(
+            "SELECT datname FROM pg_database "
+            "WHERE datname ~ '^sandbox_(stage|previous)_[0-9a-f]{32}$'"
+        ).splitlines()
+        for name in leftovers:
+            if re.fullmatch(r"sandbox_(stage|previous)_[0-9a-f]{32}", name):
+                self.sql(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
         staged = "sandbox_stage_" + uuid.uuid4().hex
         previous = "sandbox_previous_" + uuid.uuid4().hex
         self.sql(f"CREATE DATABASE {staged} OWNER {EXPERIMENT_ROLE} TEMPLATE template0")
@@ -149,6 +156,8 @@ class Sandbox:
                     "--no-owner", "--no-acl", "--no-tablespaces", "--single-transaction",
                     "--exit-on-error", "-d", staged, stdin=data,
                 )
+            self.sql("GRANT EXECUTE ON FUNCTION pg_control_system() TO dbmedic_experiment",
+                     database=staged)
             self.sql("ANALYZE", database=staged)
             # Database names and the selected snapshot change in one transaction.
             self.sql(f"""
@@ -175,19 +184,34 @@ def main():
     commands.add_parser("capture")
     commands.add_parser("restore").add_argument("--snapshot", required=True)
     commands.add_parser("reset")
+    replay_command = commands.add_parser("replay")
+    replay_command.add_argument("--incident-id", required=True)
+    replay_command.add_argument("--duration-seconds", type=int)
+    replay_command.add_argument("--records", type=Path, default=ROOT / "data/fault_injections/incidents.jsonl")
+    commands.add_parser("status")
+    commands.add_parser("stop")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", args.project):
         parser.error("Invalid Compose project name")
     sandbox = Sandbox(args.project, args.state_dir)
     try:
+        from .replay import Replay, replay_status
+
+        if args.command in {"status", "stop"}:
+            print(json.dumps(replay_status(sandbox.state_dir, stop=args.command == "stop")))
+            return
         with sandbox.exclusive():
             if args.command == "capture":
                 result = sandbox.capture()
             elif args.command == "restore":
                 result = sandbox.restore(args.snapshot)
+            elif args.command == "replay":
+                result = Replay(sandbox).run(args.records, args.incident_id, args.duration_seconds)
             else:
                 sandbox.assert_sandbox()
                 result = sandbox.restore(sandbox.baseline())
+    except KeyboardInterrupt:
+        parser.exit(130, "Sandbox operation interrupted\n")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"Sandbox operation failed: {exc}\n")
     print(json.dumps(result))

@@ -106,3 +106,31 @@ before the experiment to preserve its starting point. Reset discards the
 sandbox working copy and restores that same snapshot. Extensions, foreign
 servers, subscriptions and event triggers are outside the supported copy
 scope for this local lab.
+
+### Replay a recorded incident
+
+After restoring a snapshot, use the UUID of a completed incident from the
+main injector's JSONL log. Set the main database URL to match the endpoint
+recorded by the injector. For temporary faults, leave the replay running
+while you inspect and remediate the sandbox from another terminal.
+
+```bash
+python -m src.dbmedic.sandbox.manager --project postgres replay --incident-id INCIDENT_UUID
+```
+
+Use the same project and working directory in the second terminal.
+
+```bash
+python -m src.dbmedic.sandbox.manager --project postgres status
+python -m src.dbmedic.sandbox.manager --project postgres stop
+python -m src.dbmedic.sandbox.manager --project postgres reset
+```
+
+Wait for `ready` before testing a temporary fault. Replay accepts
+`--duration-seconds` for a longer inspection window, up to 120 seconds.
+Stop requests release the worker's sessions. Wait for replay to exit before
+resetting. For a missing-index incident, replay prints the schema of a
+committed lab table that stays available until reset. Compare its lookup
+plan before and after creating the proposed index using the sandbox
+experiment login. Connection saturation requires compatible sandbox
+capacity and reserves at least one client slot for remediation.
