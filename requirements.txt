@@ -8,7 +8,7 @@ sqlalchemy
 psycopg[binary]
 pandas
 scikit-learn
-elasticsearch
+elasticsearch>=8,<9
 locust
 docker
 python-dotenv
