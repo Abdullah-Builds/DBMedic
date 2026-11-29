@@ -9,14 +9,15 @@ import os
 import random
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import URL, Engine
+from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -63,19 +64,24 @@ def qualified_tables(engine: Engine) -> dict[str, str]:
     }
 
 
-def load_sample_ids(engine: Engine, tables: dict[str, str]) -> dict[str, list[str]]:
-    sources = {
-        "customer_id": ("olist_customers_dataset", "customer_id"),
-        "order_id": ("olist_orders_dataset", "order_id"),
-    }
+def load_sample_ids(
+    engine: Engine, tables: dict[str, str], choices: tuple[str, ...]
+) -> dict[str, list[str]]:
+    sources = {}
+    if "customer-order-history" in choices:
+        sources["customer_unique_id"] = "olist_customers_dataset"
+    if "order-join" in choices or "database-write" in choices:
+        sources["order_id"] = "olist_orders_dataset"
+    if not sources:
+        return {}
     samples = {}
     with engine.connect() as connection:
-        for key, (table, column) in sources.items():
-            samples[key] = connection.execute(
-                text(f"SELECT {column} FROM {tables[table]} LIMIT 1000")
+        for column, table in sources.items():
+            samples[column] = connection.execute(
+                text(f"SELECT {column} FROM {tables[table]} WHERE {column} IS NOT NULL LIMIT 1000")
             ).scalars().all()
-    if not samples["customer_id"] or not samples["order_id"]:
-        raise RuntimeError("Olist customers or orders table is empty")
+            if not samples[column]:
+                raise RuntimeError(f"No usable {column} values in {table}")
     return samples
 
 
@@ -99,12 +105,13 @@ def execute_query(
                 text(
                     f"SELECT o.order_id, o.order_purchase_timestamp, o.order_status, "
                     f"i.product_id, i.price, p.payment_type, p.payment_value "
-                    f"FROM {orders} o LEFT JOIN {items} i USING (order_id) "
+                    f"FROM {orders} o JOIN {customers} c USING (customer_id) "
+                    f"LEFT JOIN {items} i USING (order_id) "
                     f"LEFT JOIN {payments} p USING (order_id) "
-                    "WHERE o.customer_id = :customer_id "
+                    "WHERE c.customer_unique_id = :customer_unique_id "
                     "ORDER BY o.order_purchase_timestamp DESC LIMIT 50"
                 ),
-                {"customer_id": rng.choice(samples["customer_id"])},
+                {"customer_unique_id": rng.choice(samples["customer_unique_id"])},
             )
         elif query_type == "product-analytics":
             connection.execute(
@@ -193,34 +200,51 @@ def run_workload(
     duration_seconds: int = 60,
     output_path: Path | None = None,
     database: str | URL | None = None,
+    statement_timeout_seconds: int = 10,
 ) -> dict[str, Any]:
     if query_type != "all" and query_type not in QUERY_TYPES:
         raise ValueError(f"query_type must be 'all' or one of {', '.join(QUERY_TYPES)}")
     if not 1 <= concurrency <= 100 or not math.isfinite(rate) or rate <= 0 or duration_seconds < 1:
         raise ValueError("concurrency must be 1-100; rate and duration must be positive")
+    if not 1 <= statement_timeout_seconds <= 2_147_483:
+        raise ValueError("statement timeout must be between 1 and 2147483 seconds")
 
-    output_path = output_path or ROOT / "data" / "workload_runs" / f"workload-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.jsonl"
+    run_id = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid4().hex[:12]}"
+    output_path = output_path or ROOT / "data" / "workload_runs" / f"workload-{run_id}.jsonl"
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    url = make_url(database or database_url())
+    if url.drivername == "postgresql":
+        url = url.set(drivername="postgresql+psycopg")
+    pg_options = url.query.get("options", os.getenv("PGOPTIONS", ""))
     engine = create_engine(
-        database or database_url(),
+        url,
         pool_size=concurrency,
         max_overflow=0,
         pool_pre_ping=True,
+        connect_args={
+            "connect_timeout": 5,
+            "options": f"{pg_options} -c statement_timeout={statement_timeout_seconds}s".strip(),
+            "application_name": f"dbmedic-workload-{run_id}",
+        },
     )
-    wall_started = time.monotonic()
     try:
         tables = qualified_tables(engine)
-        samples = load_sample_ids(engine, tables)
         choices = QUERY_TYPES if query_type == "all" else (query_type,)
-        stop_at = time.monotonic() + duration_seconds
+        samples = load_sample_ids(engine, tables, choices)
         record_lock = threading.Lock()
-        records: list[dict[str, Any]] = []
+        stopped = threading.Event()
+        latencies: list[float] = []
+        error_count = 0
         worker_interval = concurrency / rate
 
+        def wait_for_slot(delay: float) -> None:
+            stopped.wait(max(0, min(delay, stop_at - time.monotonic())))
+
         def worker(worker_id: int) -> None:
+            nonlocal error_count
             rng = random.Random(worker_id + time.time_ns())
-            time.sleep(min(worker_id / rate, duration_seconds))
-            while time.monotonic() < stop_at:
+            wait_for_slot(worker_id / rate)
+            while not stopped.is_set() and time.monotonic() < stop_at:
                 started = time.monotonic()
                 started_at = datetime.now(UTC).isoformat()
                 selected = rng.choice(choices)
@@ -228,7 +252,10 @@ def run_workload(
                 try:
                     execute_query(engine, tables, samples, selected, rng)
                 except SQLAlchemyError as exc:
-                    error = f"{type(exc).__name__}: {exc}"
+                    original = getattr(exc, "orig", None)
+                    error = type(exc).__name__
+                    if sqlstate := getattr(original, "sqlstate", None):
+                        error = f"{error} (SQLSTATE {sqlstate})"
                 elapsed_ms = round((time.monotonic() - started) * 1000, 3)
                 record = {
                     "timestamp": started_at,
@@ -239,26 +266,34 @@ def run_workload(
                     "error": error,
                 }
                 with record_lock:
-                    records.append(record)
-                    with output_path.open("a", encoding="utf-8") as output:
-                        output.write(json.dumps(record, sort_keys=True) + "\n")
-                time.sleep(max(0, worker_interval - (time.monotonic() - started)))
+                    output.write(json.dumps(record, sort_keys=True) + "\n")
+                    output.flush()
+                    latencies.append(elapsed_ms)
+                    error_count += error is not None
+                wait_for_slot(worker_interval - (time.monotonic() - started))
 
-        with ThreadPoolExecutor(max_workers=concurrency) as executor:
-            list(executor.map(worker, range(concurrency)))
+        with output_path.open("x", encoding="utf-8") as output:
+            wall_started = time.monotonic()
+            stop_at = wall_started + duration_seconds
+            with ThreadPoolExecutor(max_workers=concurrency) as executor:
+                futures = [executor.submit(worker, worker_id) for worker_id in range(concurrency)]
+                try:
+                    for future in as_completed(futures):
+                        future.result()
+                finally:
+                    stopped.set()
+            elapsed = time.monotonic() - wall_started
     finally:
         engine.dispose()
 
-    latencies = sorted(record["latency_ms"] for record in records)
-    error_count = sum(not record["success"] for record in records)
-    elapsed = time.monotonic() - wall_started
+    latencies.sort()
     return {
         "query_type": query_type,
         "concurrency": concurrency,
         "target_rate_qps": rate,
         "duration_seconds": round(elapsed, 3),
-        "queries": len(records),
-        "actual_rate_qps": round(len(records) / elapsed, 3) if elapsed else 0,
+        "queries": len(latencies),
+        "actual_rate_qps": round(len(latencies) / elapsed, 3) if elapsed else 0,
         "errors": error_count,
         "average_latency_ms": round(sum(latencies) / len(latencies), 3) if latencies else None,
         "p95_latency_ms": latencies[min(len(latencies) - 1, math.ceil(len(latencies) * 0.95) - 1)] if latencies else None,
@@ -271,25 +306,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--query", choices=("all", *QUERY_TYPES), default="all")
     parser.add_argument("--concurrency", type=int, default=4, help="Maximum simultaneous workers")
     parser.add_argument("--rate", type=float, default=10, help="Target aggregate query starts per second")
-    parser.add_argument("--duration-seconds", type=int, default=60)
-    parser.add_argument("--output", type=Path, help="JSONL query record path")
+    parser.add_argument("--duration-seconds", type=int, default=60, help="Time window for starting queries")
+    parser.add_argument("--statement-timeout-seconds", type=int, default=10, help="PostgreSQL timeout per statement")
+    parser.add_argument("--output", type=Path, help="Path for a new JSONL query record file")
     return parser
 
 
 def main() -> None:
     args = build_parser().parse_args()
-    print(
-        json.dumps(
-            run_workload(
-                query_type=args.query,
-                concurrency=args.concurrency,
-                rate=args.rate,
-                duration_seconds=args.duration_seconds,
-                output_path=args.output,
-            ),
-            indent=2,
-        )
+    result = run_workload(
+        query_type=args.query,
+        concurrency=args.concurrency,
+        rate=args.rate,
+        duration_seconds=args.duration_seconds,
+        output_path=args.output,
+        statement_timeout_seconds=args.statement_timeout_seconds,
     )
+    print(json.dumps(result, indent=2))
+    if result["queries"] == result["errors"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

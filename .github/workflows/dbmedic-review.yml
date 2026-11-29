@@ -54,7 +54,14 @@ jobs:
             echo "No Python files found."
           fi
 
-      
+      - name: Security review
+        run: |
+          if find src/ -name "*.py" 2>/dev/null | grep -q .; then
+            bandit -r src/ -ll
+          else
+            echo "No Python source files found."
+          fi
+
       - name: Dependency vulnerability audit
         run: |
           if [ -f requirements.txt ]; then
