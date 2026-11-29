@@ -46,6 +46,13 @@ API documentation:
 
     http://localhost:8000/docs
 
+The API reads monitoring data from `ELASTICSEARCH_URL` (default `http://localhost:9200`) and indices matching `ELASTICSEARCH_INDEX` (default `dbmedic-postgresql.*-*`). Set `FAULT_INJECTION_RECORD` to override the injector's JSONL record path.
+
+- `GET /api/v1/postgresql/logs?level=error&limit=100` returns normalized PostgreSQL log evidence.
+- `GET /api/v1/monitoring/events?dataset=postgresql.activity` returns monitoring events.
+- `GET /api/v1/incidents` combines Elasticsearch error events with fault-injection records from `data/fault_injections/incidents.jsonl`.
+- All three endpoints accept an ISO-8601 `since` timestamp. Limits range from 1 to 500.
+
 ## PostgreSQL monitoring
 
 Ensure `.env` defines the PostgreSQL and monitoring values shown in `.env.example`, with unique passwords. Then start the database and monitoring stack from the repository root:
