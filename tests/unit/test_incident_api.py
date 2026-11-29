@@ -55,40 +55,40 @@ def test_health_reports_elasticsearch_availability(monkeypatch, ping_result, sta
     fake.ping.assert_called_once_with()
 
 
-def test_incidents_returns_fault_records_and_elasticsearch_errors(tmp_path, monkeypatch):
+def test_incidents_only_returns_completed_fault_records(tmp_path, monkeypatch):
     record_path = tmp_path / "incidents.jsonl"
-    record_path.write_text(
-        json.dumps(
-            {
-                "incident_id": "fault-123",
-                "scenario": "lock-contention",
-                "target": {"database": "postgres"},
-                "parameters": {"duration_seconds": 3},
-                "started_at": datetime.now(UTC).isoformat(),
-                "finished_at": datetime.now(UTC).isoformat(),
-                "status": "completed",
-                "symptoms": {"wait_event_type": "Lock"},
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    records = [
+        {
+            "incident_id": "fault-123",
+            "scenario": "lock-contention",
+            "target": {"database": "postgres"},
+            "parameters": {"duration_seconds": 3},
+            "started_at": datetime.now(UTC).isoformat(),
+            "finished_at": datetime.now(UTC).isoformat(),
+            "status": "completed",
+            "symptoms": {"wait_event_type": "Lock"},
+        },
+        {
+            "incident_id": "failed-fault-456",
+            "scenario": "connection-saturation",
+            "target": {"database": "postgres"},
+            "started_at": datetime.now(UTC).isoformat(),
+            "finished_at": datetime.now(UTC).isoformat(),
+            "status": "failed",
+            "error": "capacity check failed",
+        },
+    ]
+    record_path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
     monkeypatch.setattr("src.dbmedic.main.INCIDENTS_PATH", record_path)
-    app.dependency_overrides[es_client] = lambda: FakeElasticsearch()
-    try:
-        with TestClient(app) as client:
-            response = client.get("/api/v1/incidents")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["count"] == 2
-        injected = next(item for item in body["incidents"] if item["source"] == "fault_injection")
-        assert injected["scenario"] == "lock-contention"
-        assert injected["database"] == "postgres"
-        logged = next(item for item in body["incidents"] if item["source"] == "elasticsearch")
-        assert logged["error_message"] == "deadlock detected"
-        assert logged["timestamp"] == "2026-11-28T10:00:00Z"
-    finally:
-        app.dependency_overrides.clear()
+    with TestClient(app) as client:
+        response = client.get("/api/v1/incidents")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["count"] == 1
+    assert body["incidents"][0]["incident_id"] == "fault-123"
+    assert body["incidents"][0]["source"] == "fault_injection"
+    assert body["incidents"][0]["scenario"] == "lock-contention"
+    assert body["incidents"][0]["database"] == "postgres"
 
 
 def test_postgresql_logs_query_elasticsearch():

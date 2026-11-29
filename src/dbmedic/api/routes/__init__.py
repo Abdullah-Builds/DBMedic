@@ -221,11 +221,10 @@ async def incidents(
     since: Optional[str] = Query(default=None, description="ISO-8601 lower bound timestamp"),
 ):
     """
-    Return detected incidents.
+    Return completed fault-injection incidents.
 
-    Reads from data/fault_injections/incidents.jsonl when present (written
-    by the fault injection engine). Also surfaces any failed workload queries
-    as synthetic incidents so the dashboard is populated during development.
+    Workload failures and slow queries remain workload observations, not
+    incidents. Injector runs with failed or interrupted status are excluded.
     """
     cutoff = _since_dt(since)
     all_incidents: list[dict] = []
@@ -240,7 +239,9 @@ async def incidents(
                         continue
                     try:
                         inc = json.loads(line)
-                        ts = _parse_ts(inc.get("timestamp"))
+                        if inc.get("status") != "completed":
+                            continue
+                        ts = _parse_ts(inc.get("started_at") or inc.get("timestamp"))
                         if ts:
                             if ts.tzinfo is None:
                                 ts = ts.replace(tzinfo=timezone.utc)
@@ -254,58 +255,9 @@ async def incidents(
         except OSError:
             pass
 
-    # 2. Failed or slow workload queries as synthetic incidents
-    for rec in _load_workload_records():
-        if all_incidents and len(all_incidents) >= limit:
-            break
-
-        is_failure = not rec.get("success", True) or bool(rec.get("error"))
-        latency = rec.get("latency_ms", 0)
-        is_slow = latency > SLOW_QUERY_MS
-
-        if not is_failure and not is_slow:
-            continue
-
-        ts = _parse_ts(rec.get("timestamp"))
-        if ts:
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
-            if ts < cutoff:
-                continue
-
-        if is_failure:
-            all_incidents.append({
-                "timestamp": rec.get("timestamp"),
-                "level": "error",
-                "severity": "error",
-                "type": "query_failure",
-                "message": (
-                    f"Query failed: {rec.get('query_type', 'unknown')} — "
-                    f"{rec.get('error', 'no error detail')}"
-                ),
-                "query_type": rec.get("query_type"),
-                "latency_ms": latency,
-                "worker_id": rec.get("worker_id"),
-                "source": "workload_generator",
-            })
-        else:
-            all_incidents.append({
-                "timestamp": rec.get("timestamp"),
-                "level": "warning",
-                "severity": "warning",
-                "type": "slow_query",
-                "message": (
-                    f"Slow query ({latency:.1f} ms): {rec.get('query_type', 'unknown')}"
-                ),
-                "query_type": rec.get("query_type"),
-                "latency_ms": latency,
-                "worker_id": rec.get("worker_id"),
-                "source": "workload_generator",
-            })
-
     # Sort newest first and apply limit
     all_incidents.sort(
-        key=lambda x: x.get("timestamp") or "",
+        key=lambda x: x.get("started_at") or x.get("timestamp") or "",
         reverse=True,
     )
     all_incidents = all_incidents[:limit]
