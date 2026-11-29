@@ -7,14 +7,13 @@ Data sources (Elasticsearch not yet running):
 """
 from __future__ import annotations
 
+import asyncio
 import glob
 import json
-import os
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Optional
 
-from fastapi import APIRouter, Query, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 router = APIRouter(prefix="/api/v1")
 
@@ -60,7 +59,37 @@ def _since_dt(since: str | None) -> datetime:
             return datetime.fromisoformat(since)
         except ValueError:
             raise HTTPException(status_code=422, detail="'since' must be an ISO-8601 datetime string")
-    return datetime.now(timezone.utc) - timedelta(hours=24)
+    return datetime.now(UTC) - timedelta(hours=24)
+
+
+def _load_incident_records(cutoff: datetime) -> list[dict]:
+    """Load and filter fault-injection incident records."""
+    incidents: list[dict] = []
+    if not INCIDENTS_FILE.exists():
+        return incidents
+
+    try:
+        with open(INCIDENTS_FILE, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    incident = json.loads(line)
+                    ts = _parse_ts(incident.get("timestamp"))
+                    if ts:
+                        if ts.tzinfo is None:
+                            ts = ts.replace(tzinfo=UTC)
+                        if ts < cutoff:
+                            continue
+                    incident.setdefault("source", "fault_injection")
+                    incident.setdefault("level", "error")
+                    incidents.append(incident)
+                except json.JSONDecodeError:
+                    pass
+    except OSError:
+        pass
+    return incidents
 
 
 SLOW_QUERY_MS = 500
@@ -81,8 +110,8 @@ def _level_from_record(record: dict) -> str:
 @router.get("/postgresql/logs")
 async def postgresql_logs(
     limit: int = Query(default=100, ge=1, le=500),
-    level: Optional[str] = Query(default=None, description="Filter by log level: error, warning, info"),
-    since: Optional[str] = Query(default=None, description="ISO-8601 lower bound timestamp"),
+    level: str | None = Query(default=None, description="Filter by log level: error, warning, info"),
+    since: str | None = Query(default=None, description="ISO-8601 lower bound timestamp"),
 ):
     """
     Return PostgreSQL log events.
@@ -98,7 +127,7 @@ async def postgresql_logs(
     for rec in records:
         ts = _parse_ts(rec.get("timestamp"))
         if ts and ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
+            ts = ts.replace(tzinfo=UTC)
 
         if ts and ts < cutoff:
             continue
@@ -147,8 +176,8 @@ DATASETS = {
 @router.get("/monitoring/events")
 async def monitoring_events(
     limit: int = Query(default=100, ge=1, le=500),
-    dataset: Optional[str] = Query(default=None, description="Filter by dataset name"),
-    since: Optional[str] = Query(default=None, description="ISO-8601 lower bound timestamp"),
+    dataset: str | None = Query(default=None, description="Filter by dataset name"),
+    since: str | None = Query(default=None, description="ISO-8601 lower bound timestamp"),
 ):
     """
     Return PostgreSQL monitoring events.
@@ -182,7 +211,7 @@ async def monitoring_events(
     for rec in records:
         ts = _parse_ts(rec.get("timestamp"))
         if ts and ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
+            ts = ts.replace(tzinfo=UTC)
 
         if ts and ts < cutoff:
             continue
@@ -218,7 +247,7 @@ async def monitoring_events(
 @router.get("/incidents")
 async def incidents(
     limit: int = Query(default=100, ge=1, le=500),
-    since: Optional[str] = Query(default=None, description="ISO-8601 lower bound timestamp"),
+    since: str | None = Query(default=None, description="ISO-8601 lower bound timestamp"),
 ):
     """
     Return detected incidents.
@@ -228,31 +257,7 @@ async def incidents(
     as synthetic incidents so the dashboard is populated during development.
     """
     cutoff = _since_dt(since)
-    all_incidents: list[dict] = []
-
-    # 1. Real fault-injection incidents (if the file exists)
-    if INCIDENTS_FILE.exists():
-        try:
-            with open(INCIDENTS_FILE, encoding="utf-8") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        inc = json.loads(line)
-                        ts = _parse_ts(inc.get("timestamp"))
-                        if ts:
-                            if ts.tzinfo is None:
-                                ts = ts.replace(tzinfo=timezone.utc)
-                            if ts < cutoff:
-                                continue
-                        inc.setdefault("source", "fault_injection")
-                        inc.setdefault("level", "error")
-                        all_incidents.append(inc)
-                    except json.JSONDecodeError:
-                        pass
-        except OSError:
-            pass
+    all_incidents = await asyncio.to_thread(_load_incident_records, cutoff)
 
     # 2. Failed or slow workload queries as synthetic incidents
     for rec in _load_workload_records():
@@ -269,7 +274,7 @@ async def incidents(
         ts = _parse_ts(rec.get("timestamp"))
         if ts:
             if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
+                ts = ts.replace(tzinfo=UTC)
             if ts < cutoff:
                 continue
 
