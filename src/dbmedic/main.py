@@ -12,6 +12,7 @@ from typing import Annotated, Any
 from elasticsearch import Elasticsearch
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+
 from .api.routes.investigations import router as investigation_router
 from .monitoring.elk_client import (
     default_since,
@@ -32,9 +33,6 @@ async def lifespan(app: FastAPI):
     app.state.elasticsearch = client
     yield
     client.close()
-
-
-from src.dbmedic.api.routes import router as api_router
 
 app = FastAPI(
     title="DBMedic Incident API",
