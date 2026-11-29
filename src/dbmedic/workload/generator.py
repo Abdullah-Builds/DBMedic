@@ -16,9 +16,11 @@ from typing import Any
 from uuid import uuid4
 
 from dotenv import load_dotenv
+from psycopg import sql
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.sql.elements import TextClause
 
 ROOT = Path(__file__).resolve().parents[3]
 load_dotenv(ROOT / ".env")
@@ -48,11 +50,10 @@ def database_url() -> str | URL:
     )
 
 
-def qualified_tables(engine: Engine) -> dict[str, str]:
-    preparer = engine.dialect.identifier_preparer
-    schema = preparer.quote_schema(os.getenv("DB_SCHEMA", "public"))
+def qualified_tables() -> dict[str, sql.Identifier]:
+    schema = os.getenv("DB_SCHEMA", "public")
     return {
-        name: f"{schema}.{preparer.quote(name)}"
+        name: sql.Identifier(schema, name)
         for name in (
             "olist_customers_dataset",
             "olist_order_items_dataset",
@@ -64,8 +65,12 @@ def qualified_tables(engine: Engine) -> dict[str, str]:
     }
 
 
+def query_with_identifiers(statement: str, **identifiers: sql.Identifier) -> TextClause:
+    return text(sql.SQL(statement).format(**identifiers).as_string())
+
+
 def load_sample_ids(
-    engine: Engine, tables: dict[str, str], choices: tuple[str, ...]
+    engine: Engine, tables: dict[str, sql.Identifier], choices: tuple[str, ...]
 ) -> dict[str, list[str]]:
     sources = {}
     if "customer-order-history" in choices:
@@ -78,7 +83,11 @@ def load_sample_ids(
     with engine.connect() as connection:
         for column, table in sources.items():
             samples[column] = connection.execute(
-                text(f"SELECT {column} FROM {tables[table]} WHERE {column} IS NOT NULL LIMIT 1000")
+                query_with_identifiers(
+                    "SELECT {column} FROM {table} WHERE {column} IS NOT NULL LIMIT 1000",
+                    column=sql.Identifier(column),
+                    table=tables[table],
+                )
             ).scalars().all()
             if not samples[column]:
                 raise RuntimeError(f"No usable {column} values in {table}")
@@ -87,7 +96,7 @@ def load_sample_ids(
 
 def execute_query(
     engine: Engine,
-    tables: dict[str, str],
+    tables: dict[str, sql.Identifier],
     samples: dict[str, list[str]],
     query_type: str,
     rng: random.Random,
@@ -102,67 +111,83 @@ def execute_query(
     with engine.begin() as connection:
         if query_type == "customer-order-history":
             connection.execute(
-                text(
-                    f"SELECT o.order_id, o.order_purchase_timestamp, o.order_status, "
-                    f"i.product_id, i.price, p.payment_type, p.payment_value "
-                    f"FROM {orders} o JOIN {customers} c USING (customer_id) "
-                    f"LEFT JOIN {items} i USING (order_id) "
-                    f"LEFT JOIN {payments} p USING (order_id) "
+                query_with_identifiers(
+                    "SELECT o.order_id, o.order_purchase_timestamp, o.order_status, "
+                    "i.product_id, i.price, p.payment_type, p.payment_value "
+                    "FROM {orders} o JOIN {customers} c USING (customer_id) "
+                    "LEFT JOIN {items} i USING (order_id) "
+                    "LEFT JOIN {payments} p USING (order_id) "
                     "WHERE c.customer_unique_id = :customer_unique_id "
-                    "ORDER BY o.order_purchase_timestamp DESC LIMIT 50"
+                    "ORDER BY o.order_purchase_timestamp DESC LIMIT 50",
+                    orders=orders,
+                    customers=customers,
+                    items=items,
+                    payments=payments,
                 ),
                 {"customer_unique_id": rng.choice(samples["customer_unique_id"])},
             )
         elif query_type == "product-analytics":
             connection.execute(
-                text(
-                    f"SELECT p.product_category_name, COUNT(*) AS units_sold, "
-                    f"SUM(i.price) AS revenue FROM {items} i "
-                    f"JOIN {products} p USING (product_id) "
+                query_with_identifiers(
+                    "SELECT p.product_category_name, COUNT(*) AS units_sold, "
+                    "SUM(i.price) AS revenue FROM {items} i "
+                    "JOIN {products} p USING (product_id) "
                     "GROUP BY p.product_category_name "
-                    "ORDER BY revenue DESC NULLS LAST LIMIT 20"
+                    "ORDER BY revenue DESC NULLS LAST LIMIT 20",
+                    items=items,
+                    products=products,
                 )
             )
         elif query_type == "seller-analytics":
             connection.execute(
-                text(
-                    f"SELECT s.seller_state, COUNT(DISTINCT s.seller_id) AS sellers, "
-                    f"COUNT(*) AS items_sold, SUM(i.price + i.freight_value) AS revenue "
-                    f"FROM {sellers} s JOIN {items} i USING (seller_id) "
-                    f"JOIN {orders} o USING (order_id) WHERE o.order_status = :status "
-                    "GROUP BY s.seller_state ORDER BY revenue DESC LIMIT 20"
+                query_with_identifiers(
+                    "SELECT s.seller_state, COUNT(DISTINCT s.seller_id) AS sellers, "
+                    "COUNT(*) AS items_sold, SUM(i.price + i.freight_value) AS revenue "
+                    "FROM {sellers} s JOIN {items} i USING (seller_id) "
+                    "JOIN {orders} o USING (order_id) WHERE o.order_status = :status "
+                    "GROUP BY s.seller_state ORDER BY revenue DESC LIMIT 20",
+                    sellers=sellers,
+                    items=items,
+                    orders=orders,
                 ),
                 {"status": "delivered"},
             )
         elif query_type == "payment-analytics":
             connection.execute(
-                text(
-                    f"SELECT payment_type, payment_installments, COUNT(*) AS payment_count, "
-                    f"SUM(payment_value) AS total_value, AVG(payment_value) AS average_value "
-                    f"FROM {payments} GROUP BY payment_type, payment_installments "
-                    "ORDER BY total_value DESC NULLS LAST LIMIT 30"
+                query_with_identifiers(
+                    "SELECT payment_type, payment_installments, COUNT(*) AS payment_count, "
+                    "SUM(payment_value) AS total_value, AVG(payment_value) AS average_value "
+                    "FROM {payments} GROUP BY payment_type, payment_installments "
+                    "ORDER BY total_value DESC NULLS LAST LIMIT 30",
+                    payments=payments,
                 )
             )
         elif query_type == "order-join":
             connection.execute(
-                text(
-                    f"SELECT o.order_id, o.order_status, c.customer_state, i.product_id, "
-                    f"i.seller_id, p.product_category_name, i.price, pay.payment_type, pay.payment_value "
-                    f"FROM {orders} o JOIN {customers} c USING (customer_id) "
-                    f"LEFT JOIN {items} i USING (order_id) "
-                    f"LEFT JOIN {products} p USING (product_id) "
-                    f"LEFT JOIN {payments} pay USING (order_id) "
-                    "WHERE o.order_id = :order_id LIMIT 100"
+                query_with_identifiers(
+                    "SELECT o.order_id, o.order_status, c.customer_state, i.product_id, "
+                    "i.seller_id, p.product_category_name, i.price, pay.payment_type, pay.payment_value "
+                    "FROM {orders} o JOIN {customers} c USING (customer_id) "
+                    "LEFT JOIN {items} i USING (order_id) "
+                    "LEFT JOIN {products} p USING (product_id) "
+                    "LEFT JOIN {payments} pay USING (order_id) "
+                    "WHERE o.order_id = :order_id LIMIT 100",
+                    orders=orders,
+                    customers=customers,
+                    items=items,
+                    products=products,
+                    payments=payments,
                 ),
                 {"order_id": rng.choice(samples["order_id"])},
             )
         elif query_type == "database-read":
             connection.execute(
-                text(
-                    f"SELECT order_status, COUNT(*) AS order_count, "
-                    f"MIN(order_purchase_timestamp) AS first_order, "
-                    f"MAX(order_purchase_timestamp) AS last_order "
-                    f"FROM {orders} GROUP BY order_status ORDER BY order_count DESC"
+                query_with_identifiers(
+                    "SELECT order_status, COUNT(*) AS order_count, "
+                    "MIN(order_purchase_timestamp) AS first_order, "
+                    "MAX(order_purchase_timestamp) AS last_order "
+                    "FROM {orders} GROUP BY order_status ORDER BY order_count DESC",
+                    orders=orders,
                 )
             )
         elif query_type == "database-write":
@@ -228,7 +253,7 @@ def run_workload(
         },
     )
     try:
-        tables = qualified_tables(engine)
+        tables = qualified_tables()
         choices = QUERY_TYPES if query_type == "all" else (query_type,)
         samples = load_sample_ids(engine, tables, choices)
         record_lock = threading.Lock()
