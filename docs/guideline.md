@@ -209,8 +209,9 @@ Options:
 - `--query all` randomly mixes all workload types.
 - `--concurrency` sets worker count; accepted range is 1-100.
 - `--rate` sets target aggregate query starts per second.
-- `--duration-seconds` sets run duration.
-- `--output path/to/run.jsonl` selects a JSONL output file.
+- `--duration-seconds` sets the window for starting workload operations. Operations already in progress can finish after that window.
+- `--statement-timeout-seconds` sets the PostgreSQL timeout per statement, defaulting to 10 seconds.
+- `--output path/to/run.jsonl` selects a new JSONL output file. An existing file is rejected to keep runs separate.
 
 Run one query type independently by choosing `--query` from:
 
@@ -232,7 +233,7 @@ python -m src.dbmedic.workload.generator \
   --duration-seconds 30
 ```
 
-The command prints query count, actual rate, error count, average latency, p95 latency, and the records file. Per-query UTC timestamps, type, latency, success, and error are saved under `data/workload_runs/` by default. Workload records stay local; the generator does not send per-query measurements to Elasticsearch. The `database-write` workload writes to a temporary table and leaves Olist rows unchanged.
+The command prints query count, actual rate, error count, average latency, p95 latency, and the records file. Per-query UTC timestamps, type, latency, success, and error are saved under `data/workload_runs/` by default. Errors record the exception type and PostgreSQL SQLSTATE when available. The CLI exits with status 1 if no operations succeed. Workload records stay local; the generator does not send per-query measurements to Elasticsearch. The `database-write` workload writes to a temporary table and leaves Olist rows unchanged.
 
 To summarize the newest JSONL run:
 
