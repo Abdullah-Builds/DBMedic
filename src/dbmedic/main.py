@@ -31,6 +31,7 @@ async def lifespan(app: FastAPI):
     yield
     client.close()
 
+from src.dbmedic.api.routes import router as api_router
 
 app = FastAPI(
     title="DBMedic Incident API",
@@ -39,6 +40,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_methods=["GET"],
+    allow_headers=["*"],
+)
 
 app.include_router(investigation_router)
 
@@ -48,8 +60,11 @@ def es_client(request: Request) -> Elasticsearch:
 
 
 @app.get("/")
-async def root() -> dict[str, str]:
-    return {"project": "DBMedic", "status": "running"}
+async def root():
+    return {
+        "project": "DBMedic",
+        "status": "running"
+    }
 
 
 @app.get("/health")
