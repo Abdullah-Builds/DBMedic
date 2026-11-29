@@ -12,6 +12,7 @@ from typing import Annotated, Any
 from elasticsearch import Elasticsearch
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 
+from .api.routes.investigations import router as investigation_router
 from .monitoring.elk_client import (
     default_since,
     make_client,
@@ -39,6 +40,9 @@ app = FastAPI(
 )
 
 
+app.include_router(investigation_router)
+
+
 def es_client(request: Request) -> Elasticsearch:
     return request.app.state.elasticsearch
 
@@ -63,11 +67,13 @@ def health(client: Annotated[Elasticsearch, Depends(es_client)]) -> dict[str, st
 def postgresql_logs(
     client: Annotated[Elasticsearch, Depends(es_client)],
     since: datetime | None = None,
+    until: datetime | None = None,
+    database: str | None = None,
     level: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, Any]:
     try:
-        events = search_events(client, dataset="postgresql.log", level=level, since=since or default_since(), limit=limit)
+        events = search_events(client, dataset="postgresql.log", level=level, since=since or default_since(), until=until, database=database, limit=limit)
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Elasticsearch query failed") from exc
     return {"count": len(events), "events": [normalize_event(event) for event in events]}
@@ -77,11 +83,13 @@ def postgresql_logs(
 def monitoring_events(
     client: Annotated[Elasticsearch, Depends(es_client)],
     since: datetime | None = None,
+    until: datetime | None = None,
+    database: str | None = None,
     dataset: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, Any]:
     try:
-        events = search_events(client, dataset=dataset, since=since or default_since(), limit=limit)
+        events = search_events(client, dataset=dataset, since=since or default_since(), until=until, database=database, limit=limit)
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Elasticsearch query failed") from exc
     return {"count": len(events), "events": events}
