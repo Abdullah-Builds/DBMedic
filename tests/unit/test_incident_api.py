@@ -1,6 +1,8 @@
 import json
 from datetime import UTC, datetime
+from unittest.mock import Mock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.dbmedic.main import app, es_client
@@ -27,6 +29,30 @@ class FakeElasticsearch:
                 ]
             }
         }
+
+
+@pytest.mark.parametrize(
+    ("ping_result", "status_code", "body"),
+    [
+        (True, 200, {"status": "healthy"}),
+        (False, 503, {"detail": "Elasticsearch unavailable"}),
+        (RuntimeError("ping failed"), 503, {"detail": "Elasticsearch unavailable"}),
+    ],
+)
+def test_health_reports_elasticsearch_availability(monkeypatch, ping_result, status_code, body):
+    fake = Mock()
+    if isinstance(ping_result, Exception):
+        fake.ping.side_effect = ping_result
+    else:
+        fake.ping.return_value = ping_result
+    monkeypatch.setitem(app.dependency_overrides, es_client, lambda: fake)
+
+    with TestClient(app) as client:
+        response = client.get("/health")
+
+    assert response.status_code == status_code
+    assert response.json() == body
+    fake.ping.assert_called_once_with()
 
 
 def test_incidents_returns_fault_records_and_elasticsearch_errors(tmp_path, monkeypatch):

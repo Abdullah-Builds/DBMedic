@@ -49,16 +49,18 @@ async def root() -> dict[str, str]:
 
 
 @app.get("/health")
-async def health(client: Annotated[Elasticsearch, Depends(es_client)]) -> dict[str, str]:
+def health(client: Annotated[Elasticsearch, Depends(es_client)]) -> dict[str, str]:
     try:
-        client.ping()
+        reachable = client.ping()
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Elasticsearch unavailable") from exc
+    if not reachable:
+        raise HTTPException(status_code=503, detail="Elasticsearch unavailable")
     return {"status": "healthy"}
 
 
 @app.get("/api/v1/postgresql/logs")
-async def postgresql_logs(
+def postgresql_logs(
     client: Annotated[Elasticsearch, Depends(es_client)],
     since: datetime | None = None,
     level: str | None = None,
@@ -72,7 +74,7 @@ async def postgresql_logs(
 
 
 @app.get("/api/v1/monitoring/events")
-async def monitoring_events(
+def monitoring_events(
     client: Annotated[Elasticsearch, Depends(es_client)],
     since: datetime | None = None,
     dataset: str | None = None,
@@ -97,7 +99,7 @@ def read_injected_incidents() -> list[dict[str, Any]]:
 
 
 @app.get("/api/v1/incidents")
-async def incidents(
+def incidents(
     client: Annotated[Elasticsearch, Depends(es_client)],
     since: datetime | None = None,
     limit: int = Query(default=100, ge=1, le=500),
