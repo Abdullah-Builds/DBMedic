@@ -1,0 +1,103 @@
+"""Reason over observations and record bounded MCP tool calls."""
+
+import asyncio
+import json
+import logging
+from time import monotonic
+from typing import TypedDict
+
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+
+from ..schemas import Contract
+from ..tools.common import ToolObservation
+
+logger = logging.getLogger(__name__)
+
+
+class TraceEntry(Contract):
+    tool: str
+    arguments: dict[str, str | int | None]
+    outcome: str
+    latency_ms: int
+    evidence_id: str | None = None
+
+
+class RunState(TypedDict):
+    messages: list[BaseMessage]
+    remaining: int
+    stop: str | None
+
+
+class Ledger:
+    def __init__(self):
+        self.evidence: dict[str, ToolObservation] = {}
+        self.trace: list[TraceEntry] = []
+        self.seen: set[str] = set()
+
+
+def reasoning_node(model):
+    async def reason(state: RunState):
+        response = await model.ainvoke(state["messages"])
+        if not isinstance(response, AIMessage) or response.invalid_tool_calls:
+            return {"stop": "The model returned an invalid diagnostic action."}
+        if len(response.tool_calls) > 1:
+            return {"stop": "The model requested more than one diagnostic action in a turn."}
+        if not response.tool_calls:
+            return {"stop": "The model finished collecting evidence."}
+        return {"messages": [*state["messages"], response]}
+
+    return reason
+
+
+def tools_node(tools, ledger, timeout):
+    async def collect(state: RunState):
+        call = state["messages"][-1].tool_calls[0]
+        name, args = call["name"], call["args"]
+        # Keep only known scalar filters in the trace, and omit lookup values.
+        allowed = {"limit", "level", "dataset", "relation", "lookup"}
+        sanitized = {
+            key: value[:80] if isinstance(value, str) else value
+            for key, value in args.items()
+            if key in allowed and (value is None or type(value) in (str, int))
+        }
+        signature = json.dumps([name, args], sort_keys=True)
+        started = monotonic()
+        evidence_id = None
+        stop = None
+        outcome = "unavailable"
+        payload = {"error": "The diagnostic observation is unavailable."}
+        if signature in ledger.seen:
+            outcome = "repeated"
+            stop = "A diagnostic call was repeated without changing its arguments."
+        elif name in tools.sessions:
+            ledger.seen.add(signature)
+            try:
+                async with asyncio.timeout(timeout):
+                    observation = await tools.call(name, args)
+                if len(observation.model_dump_json()) > 32_000:
+                    raise ValueError("Observation exceeds the size limit")
+            except Exception as exc:  # noqa: BLE001 - MCP failures are returned as unavailable observations.
+                logger.warning("MCP tool %s failed with %s", name, type(exc).__name__)
+            else:
+                outcome = "empty" if observation.data.get("rows") == [] else "ok"
+                evidence_id = f"ev-{len(ledger.evidence) + 1}"
+                ledger.evidence[evidence_id] = observation
+                payload = {"evidence_id": evidence_id, **observation.model_dump(mode="json")}
+        else:
+            outcome = "rejected"
+        ledger.trace.append(TraceEntry(
+            tool=name[:100], arguments=sanitized, outcome=outcome,
+            latency_ms=int((monotonic() - started) * 1000), evidence_id=evidence_id,
+        ))
+        remaining = state["remaining"] - 1
+        if not remaining and stop is None:
+            stop = "The diagnostic call budget was reached."
+        return {
+            "messages": [*state["messages"], ToolMessage(
+                content=json.dumps(payload), tool_call_id=call["id"] or "", name=name,
+            )],
+            "remaining": remaining,
+            "stop": stop,
+        }
+
+    return collect
