@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
+from psycopg import sql
 
 ROOT = Path(__file__).resolve().parents[3]
 COMPOSE_DIR = ROOT / "docker/postgres"
@@ -160,15 +161,22 @@ class Sandbox:
                      database=staged)
             self.sql("ANALYZE", database=staged)
             # Database names and the selected snapshot change in one transaction.
-            self.sql(f"""
+            promote = sql.SQL("""
                 BEGIN;
                 SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity
-                  WHERE datname = '{WORKING_DB}' AND pid <> pg_backend_pid();
-                ALTER DATABASE {WORKING_DB} RENAME TO {previous};
-                ALTER DATABASE {staged} RENAME TO {WORKING_DB};
-                COMMENT ON DATABASE {WORKING_DB} IS '{snapshot_id}';
+                  WHERE datname = {working_name} AND pid <> pg_backend_pid();
+                ALTER DATABASE {working_db} RENAME TO {previous};
+                ALTER DATABASE {staged} RENAME TO {working_db};
+                COMMENT ON DATABASE {working_db} IS {snapshot};
                 COMMIT;
-            """)  # Identifiers and snapshot ID are generated or validated above.
+            """).format(
+                working_name=sql.Literal(WORKING_DB),
+                working_db=sql.Identifier(WORKING_DB),
+                previous=sql.Identifier(previous),
+                staged=sql.Identifier(staged),
+                snapshot=sql.Literal(snapshot_id),
+            )
+            self.sql(promote.as_string())
         finally:
             self.sql(f"DROP DATABASE IF EXISTS {staged} WITH (FORCE)")
         self.sql(f"DROP DATABASE IF EXISTS {previous} WITH (FORCE)")
