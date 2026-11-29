@@ -250,11 +250,10 @@ async def incidents(
     since: str | None = Query(default=None, description="ISO-8601 lower bound timestamp"),
 ):
     """
-    Return detected incidents.
+    Return completed fault-injection incidents.
 
-    Reads from data/fault_injections/incidents.jsonl when present (written
-    by the fault injection engine). Also surfaces any failed workload queries
-    as synthetic incidents so the dashboard is populated during development.
+    Workload failures and slow queries remain workload observations, not
+    incidents. Injector runs with failed or interrupted status are excluded.
     """
     cutoff = _since_dt(since)
     all_incidents = await asyncio.to_thread(_load_incident_records, cutoff)
@@ -310,7 +309,7 @@ async def incidents(
 
     # Sort newest first and apply limit
     all_incidents.sort(
-        key=lambda x: x.get("timestamp") or "",
+        key=lambda x: x.get("started_at") or x.get("timestamp") or "",
         reverse=True,
     )
     all_incidents = all_incidents[:limit]

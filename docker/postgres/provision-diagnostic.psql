@@ -1,0 +1,24 @@
+\set ON_ERROR_STOP on
+\if :{?schema}
+\else
+\set schema public
+\endif
+
+SELECT 'CREATE ROLE dbmedic_diagnostic LOGIN'
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'dbmedic_diagnostic')
+\gexec
+ALTER ROLE dbmedic_diagnostic SET default_transaction_read_only = on;
+ALTER ROLE dbmedic_diagnostic SET statement_timeout = '3s';
+ALTER ROLE dbmedic_diagnostic SET lock_timeout = '1s';
+GRANT pg_read_all_stats TO dbmedic_diagnostic;
+SELECT current_database() AS database \gset
+GRANT CONNECT ON DATABASE :"database" TO dbmedic_diagnostic;
+GRANT USAGE ON SCHEMA :"schema" TO dbmedic_diagnostic;
+SELECT format('GRANT SELECT (order_id, customer_id) ON %I.%I TO dbmedic_diagnostic',
+              :'schema', 'olist_orders_dataset')
+WHERE to_regclass(format('%I.%I', :'schema', 'olist_orders_dataset')) IS NOT NULL
+\gexec
+\if :{?skip_password}
+\else
+\password dbmedic_diagnostic
+\endif
