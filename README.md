@@ -77,3 +77,32 @@ Run faults independently against `MAIN_DATABASE_URL` or the PostgreSQL variables
     python -m src.dbmedic.fault_injection.injector connection-saturation --connections 80 --duration-seconds 15 --confirm-main-db
 
 Connection saturation must raise client slot usage to at least 80% and leave the configured number of slots free (five by default). The available slots exclude PostgreSQL's reserved connections. Each run records configuration, target, symptoms, status, UTC times, and duration in `data/fault_injections/incidents.jsonl`. A run cancelled with Ctrl+C is recorded as interrupted.
+
+## PostgreSQL remediation sandbox
+
+Give `SANDBOX_ADMIN_PASSWORD` and `SANDBOX_EXPERIMENT_PASSWORD` distinct local
+passwords in `.env`. Set `SANDBOX_DATABASE_URL` to the experiment login on the
+sandbox port. Start the sandbox in the same Compose project as your main
+PostgreSQL service. Substitute that project name for `postgres` below.
+
+```bash
+docker compose --env-file .env -p postgres -f docker/postgres/docker-compose.yml -f docker/postgres/docker-compose.sandbox.yml up -d --wait postgres-sandbox
+```
+
+Provision the source dump role once per main cluster. The manager uses
+the local socket inside the Compose service for source capture. PostgreSQL
+must permit the dump role to authenticate there.
+
+```bash
+docker compose --env-file .env -p postgres -f docker/postgres/docker-compose.yml exec -T postgres sh -ec 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < docker/postgres/provision-snapshot.psql
+python -m src.dbmedic.sandbox.manager --project postgres capture
+python -m src.dbmedic.sandbox.manager --project postgres restore --snapshot SNAPSHOT_ID
+python -m src.dbmedic.sandbox.manager --project postgres reset
+```
+
+Use the snapshot ID printed by capture. The archive stays under
+`data/sandbox/` and contains the source database's committed state. Capture
+before the experiment to preserve its starting point. Reset discards the
+sandbox working copy and restores that same snapshot. Extensions, foreign
+servers, subscriptions and event triggers are outside the supported copy
+scope for this local lab.

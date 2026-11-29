@@ -1,0 +1,27 @@
+services:
+  postgres-sandbox:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: dbmedic_sandbox_admin
+      POSTGRES_PASSWORD: ${SANDBOX_ADMIN_PASSWORD:?Set SANDBOX_ADMIN_PASSWORD in .env}
+      POSTGRES_DB: dbmedic_sandbox
+      SANDBOX_EXPERIMENT_PASSWORD: ${SANDBOX_EXPERIMENT_PASSWORD:?Set SANDBOX_EXPERIMENT_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${SANDBOX_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - sandbox_data:/var/lib/postgresql/data
+      - ./init-sandbox.sh:/docker-entrypoint-initdb.d/10-sandbox.sh:ro
+    networks:
+      - sandbox
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dbmedic_sandbox_admin -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  sandbox_data:
+
+networks:
+  sandbox:
+    internal: true
