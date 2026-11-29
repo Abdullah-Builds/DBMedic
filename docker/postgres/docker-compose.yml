@@ -47,6 +47,15 @@ services:
       POSTGRES_MONITOR_USER: ${POSTGRES_MONITOR_USER:?Set POSTGRES_MONITOR_USER in .env}
       POSTGRES_MONITOR_PASSWORD: ${POSTGRES_MONITOR_PASSWORD:?Set POSTGRES_MONITOR_PASSWORD in .env}
 
+    # The shared log volume must be writable before the temporary init server starts.
+    entrypoint:
+      - bash
+      - -ec
+      - |
+        chown postgres:postgres /var/log/postgresql
+        exec docker-entrypoint.sh "$$@"
+      - --
+
     command:
       - postgres
       - -c
@@ -55,6 +64,8 @@ services:
       - log_destination=stderr
       - -c
       - log_directory=/var/log/postgresql
+      - -c
+      - log_timezone=UTC
       - -c
       - log_filename=postgresql-%Y-%m-%d_%H%M%S.log
       - -c

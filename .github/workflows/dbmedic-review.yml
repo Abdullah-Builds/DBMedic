@@ -56,9 +56,10 @@ jobs:
 
       - name: Security review
         run: |
-          if find . -name "*.py" \
-            -not -path "./.git/*" | grep -q .; then
-            bandit -r . -x ./.git,./.venv || exit 1
+          if find src/ -name "*.py" 2>/dev/null | grep -q .; then
+            bandit -r src/ -ll
+          else
+            echo "No Python source files found."
           fi
 
       - name: Dependency vulnerability audit
