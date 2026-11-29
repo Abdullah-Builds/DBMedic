@@ -19,8 +19,9 @@ INCIDENT = Incident.model_validate({
 
 
 class Tools:
-    definitions = []
-    sessions = {"active_queries": None, "lock_waits": None}
+    def __init__(self):
+        self.definitions = []
+        self.sessions = {"active_queries": None, "lock_waits": None}
 
     async def call(self, name, args):
         return observation("postgresql", INCIDENT.database, rows=[{"wait_event_type": "Lock"}])

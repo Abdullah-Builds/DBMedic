@@ -11,7 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import Field
 
 from .context import InvestigationContext
-from .nodes.investigate import Ledger, RunState, TraceEntry, reasoning_node, tools_node
+from .nodes.investigate import RunState, TraceEntry, reasoning_node, tools_node
 from .schemas import Contract, Detail, InvestigationReport, Remediation, ShortText
 from .tools.common import ToolObservation
 
@@ -97,7 +97,7 @@ async def investigate(context: InvestigationContext, model, tools, ledger, *,
         return InvestigationResult(
             report=report, evidence=ledger.evidence, trace=tuple(ledger.trace), completion_reason=reason,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - provider and model failures become partial reports.
         logger.warning("Investigation %s ended with %s", investigation_id, type(exc).__name__)
         return partial_result(incident_id, investigation_id, ledger,
                               "The model could not complete a valid evidence-backed report.")

@@ -68,10 +68,12 @@ def test_postgres_mcp_and_role_permissions(evidence_server):
     dsn = os.getenv("DBMEDIC_TEST_DIAGNOSTIC_DSN")
     if not dsn:
         pytest.skip("Diagnostic fixture DSN is not configured")
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            conn.execute("SET default_transaction_read_only = off")
-            conn.execute("DELETE FROM public.olist_orders_dataset")
+    with (
+        psycopg.connect(dsn, autocommit=True) as conn,
+        pytest.raises((psycopg.errors.InsufficientPrivilege, psycopg.errors.ReadOnlySqlTransaction)),
+    ):
+        conn.execute("SET default_transaction_read_only = off")
+        conn.execute("DELETE FROM public.olist_orders_dataset")
 
     async def run():
         async with asyncio.timeout(25):

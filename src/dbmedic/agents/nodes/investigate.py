@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from time import monotonic
 from typing import TypedDict
 
@@ -9,6 +10,8 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
 from ..schemas import Contract
 from ..tools.common import ToolObservation
+
+logger = logging.getLogger(__name__)
 
 
 class TraceEntry(Contract):
@@ -73,8 +76,8 @@ def tools_node(tools, ledger, timeout):
                     observation = await tools.call(name, args)
                 if len(observation.model_dump_json()) > 32_000:
                     raise ValueError("Observation exceeds the size limit")
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - MCP failures are returned as unavailable observations.
+                logger.warning("MCP tool %s failed with %s", name, type(exc).__name__)
             else:
                 outcome = "empty" if observation.data.get("rows") == [] else "ok"
                 evidence_id = f"ev-{len(ledger.evidence) + 1}"

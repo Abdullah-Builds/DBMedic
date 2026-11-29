@@ -110,7 +110,7 @@ async def run_investigation(
                     context, model, tools, ledger, investigation_id=investigation_id,
                     budget=config.tool_budget, tool_timeout=config.tool_timeout_seconds,
                 )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - startup and runtime failures return bounded partial results.
         logger.warning("Investigation %s interrupted by %s", investigation_id, type(exc).__name__)
         if not started:
             raise HTTPException(status_code=503, detail="Diagnostic MCP tools could not start") from None
