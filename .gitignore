@@ -8,4 +8,5 @@ __pycache__/
 .vscode/
 data/olist/raw/*
 data/olist/processed/*
+data/fault_injections/
 evaluation/reports/*
