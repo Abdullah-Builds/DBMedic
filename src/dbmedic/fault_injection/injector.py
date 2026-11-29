@@ -16,6 +16,7 @@ from typing import Any
 import psycopg
 from dotenv import load_dotenv
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 from sqlalchemy.engine import make_url
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -23,6 +24,8 @@ load_dotenv(ROOT / ".env")
 RECORD_PATH = ROOT / "data" / "fault_injections" / "incidents.jsonl"
 MAX_DURATION_SECONDS = 120
 LAB_ROWS = 50_000
+MIN_CONNECTION_USAGE_PERCENT = 80
+CONNECTION_SETUP_SECONDS = 30
 
 
 def utc_now() -> str:
@@ -35,7 +38,7 @@ def connection_settings() -> tuple[str, dict[str, Any], dict[str, Any]]:
         url = make_url(configured_url)
         metadata = {"host": url.host, "port": url.port, "database": url.database}
         conninfo = url.set(drivername="postgresql").render_as_string(hide_password=False)
-        return conninfo, {}, metadata
+        return conninfo, {"connect_timeout": 5}, metadata
 
     kwargs = {
         "host": os.getenv("POSTGRES_HOST", "localhost"),
@@ -54,10 +57,16 @@ class FaultInjector:
         self.conninfo, self.connect_kwargs, self.target = connection_settings()
         self.record_path = record_path
 
-    def connect(self, **kwargs: Any) -> psycopg.Connection:
-        if self.conninfo:
-            return psycopg.connect(self.conninfo, **kwargs)
-        return psycopg.connect(**(self.connect_kwargs | kwargs))
+    def connect(
+        self, *, statement_seconds: int = 10, lock_seconds: int = 5, **kwargs: Any
+    ) -> psycopg.Connection:
+        original = conninfo_to_dict(self.conninfo).get("options", os.getenv("PGOPTIONS", ""))
+        options = (
+            f"{original} -c statement_timeout={statement_seconds}s"
+            f" -c lock_timeout={lock_seconds}s"
+            f" -c idle_in_transaction_session_timeout={MAX_DURATION_SECONDS + 30}s"
+        ).strip()
+        return psycopg.connect(self.conninfo, options=options, **(self.connect_kwargs | kwargs))
 
     def run(self, scenario: str, parameters: dict[str, Any]) -> dict[str, Any]:
         incident_id = str(uuid.uuid4())
@@ -74,6 +83,9 @@ class FaultInjector:
             handler = getattr(self, f"inject_{scenario.replace('-', '_')}")
             record["symptoms"] = handler(incident_id, parameters)
             record["status"] = "completed"
+        except KeyboardInterrupt:
+            record["status"] = "interrupted"
+            raise
         except Exception as exc:
             record["status"] = "failed"
             record["error"] = f"{type(exc).__name__}: {exc}"
@@ -95,21 +107,22 @@ class FaultInjector:
     def lab_schema() -> str:
         return f"dbmedic_fault_{uuid.uuid4().hex[:12]}"
 
-    def create_lab_table(self, schema: str, application_name: str) -> None:
-        with self.connect(application_name=application_name, autocommit=True) as conn:
-            conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
-            conn.execute(
-                sql.SQL(
-                    "CREATE TABLE {}.incident_rows (id bigint PRIMARY KEY, lookup_key integer, payload text)"
-                ).format(sql.Identifier(schema))
-            )
-            conn.execute(
-                sql.SQL(
-                    "INSERT INTO {}.incident_rows "
-                    "SELECT n, n %% 1000, repeat('x', 64) FROM generate_series(1, %s) AS n"
-                ).format(sql.Identifier(schema)),
-                (LAB_ROWS,),
-            )
+    @staticmethod
+    def populate_lab_table(conn: psycopg.Connection, schema: str) -> None:
+        table = sql.Identifier(schema, "incident_rows")
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        conn.execute(
+            sql.SQL(
+                "CREATE TABLE {} (id bigint PRIMARY KEY, lookup_key integer, payload text)"
+            ).format(table)
+        )
+        conn.execute(
+            sql.SQL(
+                "INSERT INTO {} "
+                "SELECT n, n %% 1000, repeat('x', 64) FROM generate_series(1, %s) AS n"
+            ).format(table),
+            (LAB_ROWS,),
+        )
 
     def drop_lab_schema(self, schema: str, application_name: str) -> None:
         with self.connect(application_name=application_name, autocommit=True) as conn:
@@ -118,37 +131,46 @@ class FaultInjector:
     def inject_missing_index(self, incident_id: str, parameters: dict[str, Any]) -> dict[str, Any]:
         app = self.application_name(incident_id)
         schema = self.lab_schema()
-        try:
-            self.create_lab_table(schema, app)
-            with self.connect(application_name=app, autocommit=True) as conn:
-                plan = conn.execute(
-                    sql.SQL(
-                        "EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) "
-                        "SELECT * FROM {}.incident_rows WHERE lookup_key = %s"
-                    ).format(sql.Identifier(schema)),
-                    (parameters["lookup_key"],),
-                ).fetchall()
-                conn.execute("SELECT pg_sleep(0.3)")
-            plan_text = "\n".join(row[0] for row in plan)
-            if "Seq Scan" not in plan_text:
-                raise RuntimeError("Expected sequential scan for unindexed lookup")
-            return {
-                "plan": plan_text,
-                "rows": LAB_ROWS,
-                "index_present": False,
-                "cleanup": "temporary schema dropped",
-            }
-        finally:
-            self.drop_lab_schema(schema, app)
+        table = sql.Identifier(schema, "incident_rows")
+        index = sql.Identifier(schema, "incident_rows_lookup_idx")
+        explain = sql.SQL(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT * FROM {} WHERE lookup_key = %s"
+        ).format(table)
+        lookup = (parameters["lookup_key"],)
+        with self.connect(application_name=app) as conn:
+            try:
+                self.populate_lab_table(conn, schema)
+                conn.execute(sql.SQL("CREATE INDEX incident_rows_lookup_idx ON {} (lookup_key)").format(table))
+                conn.execute(sql.SQL("ANALYZE {}").format(table))
+                before = conn.execute(explain, lookup).fetchone()[0][0]
+                conn.execute(sql.SQL("DROP INDEX {}").format(index))
+                after = conn.execute(explain, lookup).fetchone()[0][0]
+                if before["Plan"]["Node Type"] not in {"Index Scan", "Bitmap Heap Scan"}:
+                    raise RuntimeError("Expected an indexed scan before removing the lookup index")
+                if after["Plan"]["Node Type"] != "Seq Scan":
+                    raise RuntimeError("Expected sequential scan after removing the lookup index")
+                return {
+                    "plan": after,
+                    "baseline_plan": before,
+                    "rows": LAB_ROWS,
+                    "index_present": False,
+                    "cleanup": "temporary schema rolled back",
+                }
+            finally:
+                conn.rollback()
 
     def inject_lock_contention(self, incident_id: str, parameters: dict[str, Any]) -> dict[str, Any]:
         app = self.application_name(incident_id)
         schema = self.lab_schema()
         contender_app = self.application_name(incident_id, "-waiter")
-        self.create_lab_table(schema, app)
+        duration = parameters["duration_seconds"]
         started = Event()
         holder = None
+        schema_created = False
         try:
+            with self.connect(application_name=app) as setup:
+                self.populate_lab_table(setup, schema)
+                schema_created = True
             holder = self.connect(application_name=app, autocommit=True)
             holder.execute("BEGIN")
             holder.execute(
@@ -158,18 +180,20 @@ class FaultInjector:
             )
 
             def wait_on_row() -> None:
-                with self.connect(application_name=contender_app) as waiter:
-                    waiter.execute("SELECT set_config('lock_timeout', %s, false)", (f"{parameters['duration_seconds'] + 5}s",))
-                    waiter.execute(
-                        "SELECT set_config('statement_timeout', %s, false)",
-                        (f"{parameters['duration_seconds'] + 10}s",),
-                    )
+                with self.connect(
+                    application_name=contender_app,
+                    statement_seconds=duration + 15,
+                    lock_seconds=duration + 10,
+                ) as waiter:
                     started.set()
-                    waiter.execute(
-                        sql.SQL("UPDATE {}.incident_rows SET payload = 'waited' WHERE id = 1").format(
-                            sql.Identifier(schema)
+                    try:
+                        waiter.execute(
+                            sql.SQL("UPDATE {}.incident_rows SET payload = 'waited' WHERE id = 1").format(
+                                sql.Identifier(schema)
+                            )
                         )
-                    )
+                    finally:
+                        waiter.rollback()
 
             with ThreadPoolExecutor(max_workers=1) as executor:
                 pending = executor.submit(wait_on_row)
@@ -178,21 +202,26 @@ class FaultInjector:
                         raise TimeoutError("Lock contender did not start")
                     observed = False
                     deadline = time.monotonic() + 5
-                    while time.monotonic() < deadline and not pending.done():
-                        with self.connect(application_name=app + "-observer") as observer:
+                    with self.connect(
+                        application_name=app + "-observer",
+                        autocommit=True,
+                        statement_seconds=2,
+                        connect_timeout=2,
+                    ) as observer:
+                        while time.monotonic() < deadline and not pending.done():
                             observed = observer.execute(
                                 "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
                                 "WHERE application_name = %s AND wait_event_type = 'Lock')",
                                 (contender_app,),
                             ).fetchone()[0]
-                        if observed:
-                            break
-                        time.sleep(0.1)
+                            if observed:
+                                break
+                            time.sleep(0.1)
                     if not observed:
                         raise TimeoutError("PostgreSQL did not report the expected lock wait")
-                    time.sleep(parameters["duration_seconds"])
+                    time.sleep(duration)
                 finally:
-                    holder.rollback()
+                    # Closing the session rolls back the transaction and releases the waiter.
                     holder.close()
                 pending.result(timeout=15)
             return {
@@ -201,18 +230,21 @@ class FaultInjector:
                 "cleanup": "temporary schema dropped; transactions rolled back",
             }
         finally:
-            if holder is not None and not holder.closed:
-                holder.rollback()
-                holder.close()
-            self.drop_lab_schema(schema, app)
+            try:
+                if holder is not None:
+                    holder.close()
+            finally:
+                if schema_created:
+                    self.drop_lab_schema(schema, app)
 
     def inject_long_transaction(self, incident_id: str, parameters: dict[str, Any]) -> dict[str, Any]:
         app = self.application_name(incident_id)
-        conn = self.connect(application_name=app, autocommit=True)
+        duration = parameters["duration_seconds"]
+        conn = self.connect(application_name=app, autocommit=True, statement_seconds=duration + 5)
         try:
             conn.execute("BEGIN")
             conn.execute("SELECT txid_current()")
-            conn.execute("SELECT pg_sleep(%s)", (parameters["duration_seconds"],))
+            conn.execute("SELECT pg_sleep(%s)", (duration,))
             with self.connect(application_name=app + "-observer") as observer:
                 activity = observer.execute(
                     "SELECT state, now() - xact_start AS transaction_age "
@@ -227,49 +259,67 @@ class FaultInjector:
                 "cleanup": "transaction rolled back",
             }
         finally:
-            conn.rollback()
             conn.close()
 
     def inject_connection_saturation(self, incident_id: str, parameters: dict[str, Any]) -> dict[str, Any]:
         app = self.application_name(incident_id)
         connections: list[psycopg.Connection] = []
         try:
-            with self.connect(application_name=app + "-observer") as observer:
+            with self.connect(application_name=app + "-observer", autocommit=True) as observer:
                 max_connections, reserved, current = observer.execute(
                     "SELECT current_setting('max_connections')::int, "
                     "current_setting('superuser_reserved_connections')::int + "
                     "COALESCE(NULLIF(current_setting('reserved_connections', true), '')::int, 0), "
-                    "(SELECT count(*) FROM pg_stat_activity)"
+                    "(SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend')"
                 ).fetchone()
-            capacity = max_connections - reserved - current - parameters["safety_slots"]
+            client_slots = max_connections - reserved
+            safety_slots = parameters["safety_slots"]
+            capacity = client_slots - current - safety_slots
             requested = parameters["connections"]
+            pressure_threshold = (client_slots * MIN_CONNECTION_USAGE_PERCENT + 99) // 100
             if requested > capacity:
                 raise ValueError(
                     f"Requested {requested} connections; safe capacity is {max(0, capacity)} "
-                    f"with {parameters['safety_slots']} slots reserved"
+                    f"with {safety_slots} slots reserved"
                 )
+            if current - 1 >= pressure_threshold:
+                raise ValueError("Client slot usage is already at the pressure threshold")
+            if current - 1 + requested < pressure_threshold:
+                raise ValueError(
+                    f"Requested {requested} connections cannot reach "
+                    f"{MIN_CONNECTION_USAGE_PERCENT}% client slot usage"
+                )
+            deadline = time.monotonic() + CONNECTION_SETUP_SECONDS
             for index in range(requested):
-                conn = self.connect(
-                    application_name=f"{app}-{index + 1}",
-                    autocommit=True,
-                    connect_timeout=5,
+                remaining = int(deadline - time.monotonic())
+                if remaining < 2:
+                    raise TimeoutError("Timed out opening the test sessions")
+                connections.append(
+                    self.connect(
+                        application_name=f"{app}-{index + 1}",
+                        autocommit=True,
+                        connect_timeout=min(5, remaining),
+                    )
                 )
-                conn.execute("SELECT 1")
-                connections.append(conn)
-            with self.connect(application_name=app + "-observer") as observer:
-                owned = observer.execute(
-                    "SELECT count(*) FROM pg_stat_activity "
-                    "WHERE application_name LIKE %s AND application_name <> %s",
-                    (f"{app}-%", app + "-observer"),
-                ).fetchone()[0]
-                total = observer.execute("SELECT count(*) FROM pg_stat_activity").fetchone()[0]
+            with self.connect(application_name=app + "-observer", autocommit=True) as observer:
+                owned, total = observer.execute(
+                    "SELECT count(*) FILTER (WHERE application_name LIKE %s), count(*) "
+                    "FROM pg_stat_activity "
+                    "WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()",
+                    (f"{app}-%",),
+                ).fetchone()
+            remaining_slots = client_slots - total
+            if owned != requested or total < pressure_threshold or remaining_slots < safety_slots:
+                raise RuntimeError("Observed session count or connection pressure is outside the expected range")
             time.sleep(parameters["duration_seconds"])
             return {
                 "opened_connections": len(connections),
                 "observed_connections": owned,
                 "total_connections": total,
                 "max_connections": max_connections,
-                "remaining_slots": max_connections - total,
+                "client_slots": client_slots,
+                "remaining_slots": remaining_slots,
+                "minimum_usage_percent": MIN_CONNECTION_USAGE_PERCENT,
                 "cleanup": "injected sessions closed",
             }
         finally:

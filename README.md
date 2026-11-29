@@ -62,11 +62,11 @@ This Compose ELK setup disables Elasticsearch authentication for local developme
 
 ## PostgreSQL fault injection
 
-Run faults independently against `MAIN_DATABASE_URL` or the PostgreSQL variables in `.env`. Every command requires `--confirm-main-db`. Schema-based faults use a temporary `dbmedic_fault_*` schema and remove it after the run. Transactions roll back; injected sessions close in cleanup.
+Run faults independently against `MAIN_DATABASE_URL` or the PostgreSQL variables in `.env`. Every command requires `--confirm-main-db`. Schema-based faults use a temporary `dbmedic_fault_*` schema. The missing-index scenario records the same lookup plan before and after dropping its index, then rolls back the schema. The lock scenario drops its schema after both transactions finish.
 
     python -m src.dbmedic.fault_injection.injector missing-index --confirm-main-db
     python -m src.dbmedic.fault_injection.injector lock-contention --duration-seconds 3 --confirm-main-db
     python -m src.dbmedic.fault_injection.injector long-transaction --duration-seconds 15 --confirm-main-db
     python -m src.dbmedic.fault_injection.injector connection-saturation --connections 80 --duration-seconds 15 --confirm-main-db
 
-Connection saturation reserves five server slots by default; the requested count must fit current PostgreSQL capacity. Adjust with `--safety-slots` only when needed. Each run records configuration, target, symptoms, status, UTC times, and duration in `data/fault_injections/incidents.jsonl`.
+Connection saturation must raise client slot usage to at least 80% and leave the configured number of slots free (five by default). The available slots exclude PostgreSQL's reserved connections. Each run records configuration, target, symptoms, status, UTC times, and duration in `data/fault_injections/incidents.jsonl`. A run cancelled with Ctrl+C is recorded as interrupted.
