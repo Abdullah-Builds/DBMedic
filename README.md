@@ -134,3 +134,10 @@ committed lab table that stays available until reset. Compare its lookup
 plan before and after creating the proposed index using the sandbox
 experiment login. Connection saturation requires compatible sandbox
 capacity and reserves at least one client slot for remediation.
+
+## Controlled remediation deployment
+
+Use the deployment controller to review a signed sandbox result, authorize
+an index change, and monitor its effect on PostgreSQL. The operator guide
+covers configuration, approvals, recovery evidence, and rollback.
+See [the operator guide](docs/deployment/operator.md).
