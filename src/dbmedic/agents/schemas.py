@@ -63,6 +63,7 @@ class Incident(Contract):
 class Remediation(Contract):
     action: Detail
     rationale: Detail
+    sql: Detail | None = None
     prerequisites: tuple[Detail, ...] = Field(default=(), max_length=10)
     risks: tuple[Detail, ...] = Field(default=(), max_length=10)
     verification_steps: tuple[Detail, ...] = Field(min_length=1, max_length=10)

@@ -4,12 +4,14 @@ import asyncio
 import logging
 import os
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from langchain_openai import ChatOpenAI
+from dotenv import load_dotenv
 from pydantic import Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -21,6 +23,9 @@ from ...agents.tools.client import open_tools
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+load_dotenv(Path(__file__).resolve().parents[4] / ".env")
+
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 
 class Settings(BaseSettings):
@@ -31,7 +36,7 @@ class Settings(BaseSettings):
     diagnostic_dsn: str
     evidence_url: str
     model: str
-    tool_budget: int = Field(default=8, ge=1, le=12)
+    tool_budget: int = Field(default=1, ge=1, le=12)
     deadline_seconds: float = Field(default=60, ge=1, le=120)
     tool_timeout_seconds: float = Field(default=6, gt=0, le=15)
 
@@ -46,46 +51,102 @@ def settings() -> Settings:
     try:
         config = Settings()
         url = urlsplit(config.evidence_url)
-        if (url.scheme not in {"http", "https"} or not url.hostname or url.username
-            or url.password or url.path not in {"", "/"} or url.query or url.fragment):
+
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.hostname
+            or url.username
+            or url.password
+            or url.path not in {"", "/"}
+            or url.query
+            or url.fragment
+        ):
             raise ValueError("Expected an HTTP evidence API origin")
-        if not all(value.strip() for value in (
-            config.target_database, config.schema_name, config.diagnostic_dsn, config.model,
-        )):
+
+        if not all(
+            value.strip()
+            for value in (
+                config.target_database,
+                config.schema_name,
+                config.diagnostic_dsn,
+                config.model,
+            )
+        ):
             raise ValueError("Incomplete investigation configuration")
+
         return config
+
     except (ValueError, ValidationError):
-        raise HTTPException(status_code=503, detail="Investigation is not configured") from None
+        raise HTTPException(
+            status_code=503,
+            detail="Investigation is not configured",
+        ) from None
 
 
 def chat_model(config: Annotated[Settings, Depends(settings)]):
-    if not os.getenv("OPENAI_API_KEY"):
-        raise HTTPException(status_code=503, detail="Investigation model is not configured")
-    return ChatOpenAI(model=config.model, timeout=config.deadline_seconds, max_retries=0, max_tokens=2500)
+    groq_api_key = os.getenv("GROQ_API_KEY")
+
+    if not groq_api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Investigation Groq API is not configured",
+        )
+
+    return ChatOpenAI(
+        model=config.model,
+        api_key=groq_api_key,
+        base_url=GROQ_BASE_URL,
+        timeout=config.deadline_seconds,
+        max_retries=2,
+        max_tokens=1200,
+    )
 
 
-@router.post("/api/v1/investigations", response_model=InvestigationResult)
+@router.post(
+    "/api/v1/investigations",
+    response_model=InvestigationResult,
+)
 async def run_investigation(
     body: InvestigationRequest,
     config: Annotated[Settings, Depends(settings)],
     model: Annotated[ChatOpenAI, Depends(chat_model)],
 ) -> InvestigationResult:
     incident = body.incident
+
     try:
         context = build_context(
-            incident, targets={config.target_database: DatabaseTarget(schema_name=config.schema_name)},
-            workload=body.workload, baseline=body.baseline,
+            incident,
+            targets={
+                config.target_database: DatabaseTarget(schema_name=config.schema_name)
+            },
+            workload=body.workload,
+            baseline=body.baseline,
         )
+
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
 
-    # Restrict historical searches to the incident and nearby context, including
-    # a margin for Elasticsearch timestamp precision and delayed symptom onset.
+    # Restrict historical searches to the incident and nearby context,
+    # including a margin for Elasticsearch timestamp precision
+    # and delayed symptom onset.
     now = datetime.now(UTC)
+
     if incident.window.start > now:
-        raise HTTPException(status_code=422, detail="Incident starts in the future")
-    end = min(now, (incident.window.end or now) + timedelta(seconds=30))
-    start = max(incident.window.start - timedelta(seconds=30), end - timedelta(hours=24))
+        raise HTTPException(
+            status_code=422,
+            detail="Incident starts in the future",
+        )
+
+    end = min(
+        now,
+        (incident.window.end or now) + timedelta(seconds=30),
+    )
+
+    start = max(
+        incident.window.start - timedelta(seconds=30),
+        end - timedelta(hours=24),
+    )
+
     environments = {
         "monitoring": {
             "DBMEDIC_EVIDENCE_URL": config.evidence_url,
@@ -99,22 +160,51 @@ async def run_investigation(
             "DBMEDIC_SCHEMA": config.schema_name,
         },
     }
+
     ledger = Ledger()
     investigation_id = str(uuid4())
     started = False
+
     try:
         async with asyncio.timeout(config.deadline_seconds):
-            async with open_tools(config.target_database, environments) as tools:
+            async with open_tools(
+                config.target_database,
+                environments,
+            ) as tools:
                 started = True
+
                 return await investigate(
-                    context, model, tools, ledger, investigation_id=investigation_id,
-                    budget=config.tool_budget, tool_timeout=config.tool_timeout_seconds,
+                    context,
+                    model,
+                    tools,
+                    ledger,
+                    investigation_id=investigation_id,
+                    budget=config.tool_budget,
+                    tool_timeout=config.tool_timeout_seconds,
                 )
-    except Exception as exc:  # noqa: BLE001 - startup and runtime failures return bounded partial results.
-        logger.warning("Investigation %s interrupted by %s", investigation_id, type(exc).__name__)
-        if not started:
-            raise HTTPException(status_code=503, detail="Diagnostic MCP tools could not start") from None
-        reason = "The investigation deadline was reached." if isinstance(exc, TimeoutError) else (
-            "Diagnostic evidence collection was interrupted."
+
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Investigation %s interrupted by %s",
+            investigation_id,
+            type(exc).__name__,
         )
-        return partial_result(incident.incident_id, investigation_id, ledger, reason)
+
+        if not started:
+            raise HTTPException(
+                status_code=503,
+                detail="Diagnostic MCP tools could not start",
+            ) from None
+
+        reason = (
+            "The investigation deadline was reached."
+            if isinstance(exc, TimeoutError)
+            else "Diagnostic evidence collection was interrupted."
+        )
+
+        return partial_result(
+            incident.incident_id,
+            investigation_id,
+            ledger,
+            reason,
+        )
