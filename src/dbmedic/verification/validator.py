@@ -13,7 +13,6 @@ from ..agents.schemas import InvestigationReport
 from ..remediation.engine import execute_approved_sql
 from ..sandbox.replay import recorded_incident
 
-
 INDEX_NODES = {"Index Scan", "Index Only Scan", "Bitmap Index Scan"}
 
 
@@ -104,48 +103,50 @@ def verify_remediation(sandbox, records: Path, incident_id: str, recommendation_
         client = Replay(sandbox)
         if client.identity != identity:
             raise ValueError("Sandbox identity changed during verification")
-        with client.sandbox_connect(application_name="dbmedic-verification") as connection:
-            with connection.transaction():
-                connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                connection.execute(
-                    sql.SQL("LOCK TABLE {} IN SHARE MODE").format(sql.Identifier(schema, "incident_rows"))
-                )
-                before = _measure(connection, schema, parameters["lookup_key"])
-                if before["plan"]["Node Type"] != "Seq Scan":
-                    raise ValueError("Original sequential-scan symptom is not present")
-                result["before"] = {key: value for key, value in before.items()
-                                     if key not in {"fingerprint", "result_rows"}}
-                sql_attempted = True
-                statement = remediation.sql.replace(
-                    "{{incident_table}}",
-                    sql.Identifier(schema, "incident_rows").as_string(connection),
-                )
-                execute_approved_sql(connection, statement)
-                after = _measure(connection, schema, parameters["lookup_key"])
-                result["after"] = {key: value for key, value in after.items()
-                                    if key not in {"fingerprint", "result_rows"}}
-                integrity_ok = before["fingerprint"] == after["fingerprint"]
-                results_match = before["result_rows"] == after["result_rows"]
-                indexed = any(node["Node Type"] in INDEX_NODES
-                              for node in _plan_nodes(after["plan"]))
-                faster = after["execution_time_ms"] < before["execution_time_ms"]
-                result["correctness"] = {
-                    "data_unchanged": integrity_ok,
-                    "workload_rows_unchanged": results_match,
-                    "query_succeeded": True,
-                }
-                result["performance"] = {
-                    "improved": faster,
-                    "change_percent": round(
-                        (after["execution_time_ms"] - before["execution_time_ms"])
-                        / max(before["execution_time_ms"], 0.001) * 100, 2,
-                    ),
-                    "index_used": indexed,
-                }
-                if not (integrity_ok and results_match and indexed and faster):
-                    raise ValueError("Fix failed symptom, performance, or correctness checks; transaction rolled back")
+        with (
+            client.sandbox_connect(application_name="dbmedic-verification") as connection,
+            connection.transaction(),
+        ):
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            connection.execute(
+                sql.SQL("LOCK TABLE {} IN SHARE MODE").format(sql.Identifier(schema, "incident_rows"))
+            )
+            before = _measure(connection, schema, parameters["lookup_key"])
+            if before["plan"]["Node Type"] != "Seq Scan":
+                raise ValueError("Original sequential-scan symptom is not present")
+            result["before"] = {key: value for key, value in before.items()
+                                 if key not in {"fingerprint", "result_rows"}}
+            sql_attempted = True
+            statement = remediation.sql.replace(
+                "{{incident_table}}",
+                sql.Identifier(schema, "incident_rows").as_string(connection),
+            )
+            execute_approved_sql(connection, statement)
+            after = _measure(connection, schema, parameters["lookup_key"])
+            result["after"] = {key: value for key, value in after.items()
+                                if key not in {"fingerprint", "result_rows"}}
+            integrity_ok = before["fingerprint"] == after["fingerprint"]
+            results_match = before["result_rows"] == after["result_rows"]
+            indexed = any(node["Node Type"] in INDEX_NODES
+                          for node in _plan_nodes(after["plan"]))
+            faster = after["execution_time_ms"] < before["execution_time_ms"]
+            result["correctness"] = {
+                "data_unchanged": integrity_ok,
+                "workload_rows_unchanged": results_match,
+                "query_succeeded": True,
+            }
+            result["performance"] = {
+                "improved": faster,
+                "change_percent": round(
+                    (after["execution_time_ms"] - before["execution_time_ms"])
+                    / max(before["execution_time_ms"], 0.001) * 100, 2,
+                ),
+                "index_used": indexed,
+            }
+            if not (integrity_ok and results_match and indexed and faster):
+                raise ValueError("Fix failed symptom, performance, or correctness checks; transaction rolled back")
         result.update(status="verified", success=True, reason="All sandbox checks passed", sql_committed=True)
-    except Exception as exc:  # Report failures without exposing SQL or connection details.
+    except Exception as exc:  # noqa: BLE001 - Persist rejected verification attempts.
         result["reason"] = str(exc) if isinstance(exc, ValueError) else f"Verification failed ({type(exc).__name__})"
         result["sql_rolled_back"] = sql_attempted
 

@@ -133,7 +133,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install sandbox test dependencies
-        run: python -m pip install pytest python-dotenv sqlalchemy 'psycopg[binary]'
+        run: python -m pip install pytest python-dotenv sqlalchemy portalocker 'psycopg[binary]'
       - name: Start PostgreSQL fixtures
         run: |
           cp .env.example .env

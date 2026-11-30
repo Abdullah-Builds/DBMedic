@@ -11,7 +11,6 @@ import re
 import subprocess
 import tempfile
 import uuid
-
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,7 +18,6 @@ from pathlib import Path
 import portalocker
 from dotenv import load_dotenv
 from psycopg import sql
-
 
 ROOT = Path(__file__).resolve().parents[3]
 COMPOSE_DIR = ROOT / "docker/postgres"
