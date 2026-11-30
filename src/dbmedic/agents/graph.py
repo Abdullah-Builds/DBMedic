@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Literal
 from uuid import uuid4
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
+from openai import APIStatusError
 from pydantic import Field, ValidationError
 
 from .context import InvestigationContext
@@ -48,6 +50,47 @@ class InvestigationResult(Contract):
     raw_model_response: dict[str, Any] | None = None
 
 
+class ProviderRejectionDetail(Contract):
+    investigation_id: str
+    stage: Literal["reasoning", "synthesis"]
+    upstream_status: Literal[400] = 400
+    message: str
+    provider_code: str | None = None
+    rejected_parameter: str | None = None
+    request_id: str | None = None
+
+
+class ProviderRejection(Exception):
+    def __init__(self, investigation_id, stage, error: APIStatusError):
+        body = error.body
+        if isinstance(body, dict):
+            body = body.get("error", body)
+        if not isinstance(body, dict):
+            body = {}
+
+        def identifier(value):
+            if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.\[\]-]{1,128}", value):
+                return value
+            return None
+
+        code = identifier(body.get("code"))
+        parameter = identifier(body.get("param"))
+        message = {
+            "tool_use_failed": "Groq could not generate a valid tool call.",
+            "invalid_json": "Groq could not generate valid JSON.",
+            "model_not_found": "Groq could not use the configured model.",
+            "model_decommissioned": "Groq has retired the configured model.",
+        }.get(code, "Groq rejected the model request.")
+        if parameter:
+            message += f" Rejected parameter: {parameter}."
+        # Provider prose and failed_generation can echo the submitted prompt.
+        self.detail = ProviderRejectionDetail(
+            investigation_id=investigation_id, stage=stage, message=message,
+            provider_code=code, rejected_parameter=parameter, request_id=identifier(error.request_id),
+        )
+        super().__init__(message)
+
+
 def workflow(model, tools, ledger, tool_timeout):
     def route(state: RunState):
         return END if state["stop"] else "collect"
@@ -79,14 +122,16 @@ async def investigate(context: InvestigationContext, model, tools, ledger, *,
                       investigation_id=None, budget=8, tool_timeout=6) -> InvestigationResult:
     investigation_id = investigation_id or str(uuid4())
     incident_id = context.incident.incident_id
-    graph = workflow(model, tools, ledger, tool_timeout)
     raw_model_response = None
+    stage = "reasoning"
     try:
+        graph = workflow(model, tools, ledger, tool_timeout)
         state = await graph.ainvoke({
             "messages": [SystemMessage(content=SYSTEM), HumanMessage(content=context.model_dump_json())],
             "remaining": budget, "stop": None,
         }, config={"recursion_limit": budget * 2 + 4})
         reason = state["stop"]
+        stage = "synthesis"
         structured = await model.with_structured_output(
             ModelDiagnosis,
             method="function_calling",
@@ -127,6 +172,8 @@ async def investigate(context: InvestigationContext, model, tools, ledger, *,
             report=report, evidence=ledger.evidence, trace=tuple(ledger.trace), completion_reason=reason,
         )
     except Exception as exc:  # noqa: BLE001 - provider and model failures become partial reports.
+        if isinstance(exc, APIStatusError) and exc.status_code == 400:
+            raise ProviderRejection(investigation_id, stage, exc) from None
         if isinstance(exc, ValidationError):
             fields = sorted({".".join(map(str, error["loc"])) for error in exc.errors(include_input=False)})
             reason = f"The model returned an invalid structured report for fields: {', '.join(fields)}."
@@ -149,15 +196,6 @@ async def investigate(context: InvestigationContext, model, tools, ledger, *,
                 investigation_id,
                 retry_after or "unspecified",
             )
-        elif getattr(exc, "status_code", None) == 400 or "InvalidRequest" in type(exc).__name__:
-            reason = "Groq rejected the model request; see raw_model_response.provider_error."
-            provider_error = getattr(exc, "body", None)
-            if provider_error is None:
-                provider_error = str(exc)
-            elif not isinstance(provider_error, (dict, list, str, int, float, bool)):
-                provider_error = str(provider_error)
-            raw_model_response = {"provider_error": provider_error}
-            logger.warning("Investigation %s received an invalid request response from Groq", investigation_id)
         else:
             reason = "The model could not complete a valid evidence-backed report."
             logger.warning("Investigation %s ended with %s", investigation_id, type(exc).__name__)

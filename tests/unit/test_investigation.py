@@ -1,8 +1,12 @@
 import asyncio
 import json
+from contextlib import asynccontextmanager
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
+from langchain_openai import ChatOpenAI
 
 from src.dbmedic.agents.context import DatabaseTarget, build_context
 from src.dbmedic.agents.graph import ModelDiagnosis, investigate
@@ -97,3 +101,70 @@ def test_investigation_api_validates_target_and_configuration(monkeypatch):
         assert client.post("/api/v1/investigations", json=payload).status_code == 422
         payload["incident"]["window"]["start"] = "2026-01-01T00:00:00"
         assert client.post("/api/v1/investigations", json=payload).status_code == 422
+
+
+@pytest.mark.parametrize("stage", ["reasoning", "synthesis"])
+def test_groq_rejection_is_reported_as_http_502(monkeypatch, caplog, stage):
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if stage == "synthesis" and len(requests) == 1:
+            return httpx.Response(200, json={
+                "id": "fixture", "object": "chat.completion", "model": "fixture-model",
+                "choices": [{
+                    "index": 0, "finish_reason": "tool_calls",
+                    "message": {"role": "assistant", "tool_calls": [{
+                        "id": "call-1", "type": "function",
+                        "function": {"name": "active_queries", "arguments": "{}"},
+                    }]},
+                }],
+            })
+        return httpx.Response(400, headers={"x-request-id": "req-fixture"}, json={
+            "error": {
+                "code": "tool_use_failed", "param": "tools[0].function.parameters",
+                "message": "Private echoed prompt", "failed_generation": "Private generated data",
+            },
+        })
+
+    @asynccontextmanager
+    async def open_fixture_tools(*args):
+        tools = Tools()
+        tools.definitions = [{
+            "type": "function", "function": {
+                "name": "active_queries", "parameters": {"type": "object", "properties": {}},
+            },
+        }]
+        yield tools
+
+    config = Settings(
+        target_database=INCIDENT.database, diagnostic_dsn="unused",
+        evidence_url="http://localhost:8000", model="fixture-model", tool_budget=1,
+    )
+    model = ChatOpenAI(
+        model=config.model, api_key="fixture", max_retries=0,
+        base_url="https://groq.invalid/openai/v1",
+        http_async_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    monkeypatch.setattr("src.dbmedic.api.routes.investigations.open_tools", open_fixture_tools)
+    monkeypatch.setitem(app.dependency_overrides, settings, lambda: config)
+    monkeypatch.setitem(app.dependency_overrides, chat_model, lambda: model)
+    with TestClient(app) as client:
+        response = client.post("/api/v1/investigations", json={"incident": INCIDENT.model_dump(mode="json")})
+    asyncio.run(model.http_async_client.aclose())
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["stage"] == stage
+    assert detail["upstream_status"] == 400
+    assert detail["provider_code"] == "tool_use_failed"
+    assert detail["rejected_parameter"] == "tools[0].function.parameters"
+    assert detail["request_id"] == "req-fixture"
+    assert detail["investigation_id"] in caplog.text
+    assert "Private" not in response.text + caplog.text
+    assert len(requests) == (1 if stage == "reasoning" else 2)
+    assert requests[0]["tools"][0]["function"]["name"] == "active_queries"
+    if stage == "synthesis":
+        assert requests[1]["tools"][0]["function"]["name"] == "ModelDiagnosis"
+        tool_message = next(message for message in requests[1]["messages"] if message["role"] == "tool")
+        assert tool_message["tool_call_id"] == "call-1"

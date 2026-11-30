@@ -9,14 +9,20 @@ from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException
 from langchain_openai import ChatOpenAI
-from dotenv import load_dotenv
 from pydantic import Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ...agents.context import Baseline, DatabaseTarget, WorkloadContext, build_context
-from ...agents.graph import InvestigationResult, investigate, partial_result
+from ...agents.graph import (
+    InvestigationResult,
+    ProviderRejection,
+    ProviderRejectionDetail,
+    investigate,
+    partial_result,
+)
 from ...agents.nodes.investigate import Ledger
 from ...agents.schemas import Contract, Incident
 from ...agents.tools.client import open_tools
@@ -45,6 +51,10 @@ class InvestigationRequest(Contract):
     incident: Incident
     workload: WorkloadContext | None = None
     baseline: Baseline | None = None
+
+
+class ProviderErrorResponse(Contract):
+    detail: ProviderRejectionDetail
 
 
 def settings() -> Settings:
@@ -105,6 +115,7 @@ def chat_model(config: Annotated[Settings, Depends(settings)]):
 @router.post(
     "/api/v1/investigations",
     response_model=InvestigationResult,
+    responses={502: {"model": ProviderErrorResponse, "description": "Groq rejected the model request"}},
 )
 async def run_investigation(
     body: InvestigationRequest,
@@ -164,6 +175,7 @@ async def run_investigation(
     ledger = Ledger()
     investigation_id = str(uuid4())
     started = False
+    rejection = None
 
     try:
         async with asyncio.timeout(config.deadline_seconds):
@@ -173,38 +185,56 @@ async def run_investigation(
             ) as tools:
                 started = True
 
-                return await investigate(
-                    context,
-                    model,
-                    tools,
-                    ledger,
-                    investigation_id=investigation_id,
-                    budget=config.tool_budget,
-                    tool_timeout=config.tool_timeout_seconds,
-                )
+                try:
+                    return await investigate(
+                        context,
+                        model,
+                        tools,
+                        ledger,
+                        investigation_id=investigation_id,
+                        budget=config.tool_budget,
+                        tool_timeout=config.tool_timeout_seconds,
+                    )
+                except ProviderRejection as exc:
+                    # Capture before MCP's async task groups can wrap the exception.
+                    rejection = exc.detail
 
     except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "Investigation %s interrupted by %s",
-            investigation_id,
-            type(exc).__name__,
-        )
+        if rejection is not None:
+            logger.warning("MCP cleanup failed after provider rejection for investigation %s", investigation_id)
+        else:
+            return interrupted_investigation(exc, started, incident.incident_id, investigation_id, ledger)
 
-        if not started:
-            raise HTTPException(
-                status_code=503,
-                detail="Diagnostic MCP tools could not start",
-            ) from None
+    logger.warning(
+        "Groq rejected investigation %s during %s (status=%s code=%s param=%s request_id=%s)",
+        rejection.investigation_id, rejection.stage, rejection.upstream_status,
+        rejection.provider_code, rejection.rejected_parameter, rejection.request_id,
+    )
+    raise HTTPException(status_code=502, detail=rejection.model_dump(exclude_none=True))
 
-        reason = (
-            "The investigation deadline was reached."
-            if isinstance(exc, TimeoutError)
-            else "Diagnostic evidence collection was interrupted."
-        )
 
-        return partial_result(
-            incident.incident_id,
-            investigation_id,
-            ledger,
-            reason,
-        )
+def interrupted_investigation(exc, started, incident_id, investigation_id, ledger):
+    logger.warning(
+        "Investigation %s interrupted by %s",
+        investigation_id,
+        type(exc).__name__,
+    )
+
+    if not started:
+        raise HTTPException(
+            status_code=503,
+            detail="Diagnostic MCP tools could not start",
+        ) from None
+
+    reason = (
+        "The investigation deadline was reached."
+        if isinstance(exc, TimeoutError)
+        else "Diagnostic evidence collection was interrupted."
+    )
+
+    return partial_result(
+        incident_id,
+        investigation_id,
+        ledger,
+        reason,
+    )
