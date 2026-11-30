@@ -35,12 +35,22 @@ class Ledger:
         self.seen: set[str] = set()
 
 
-def reasoning_node(model):
+def reasoning_node(model, ledger):
+    def record_rejected(calls, outcome):
+        for call in calls:
+            ledger.trace.append(TraceEntry(
+                tool=(call.get("name") or "unknown")[:100], arguments={}, outcome=outcome, latency_ms=0,
+            ))
+
     async def reason(state: RunState):
         response = await model.ainvoke(state["messages"])
         if not isinstance(response, AIMessage) or response.invalid_tool_calls:
+            if isinstance(response, AIMessage):
+                record_rejected(response.invalid_tool_calls, "invalid")
+                record_rejected(response.tool_calls, "policy_rejected")
             return {"stop": "The model returned an invalid diagnostic action."}
         if len(response.tool_calls) > 1:
+            record_rejected(response.tool_calls, "policy_rejected")
             return {"stop": "The model requested more than one diagnostic action in a turn."}
         if not response.tool_calls:
             return {"stop": "The model finished collecting evidence."}
@@ -54,7 +64,7 @@ def tools_node(tools, ledger, timeout):
         call = state["messages"][-1].tool_calls[0]
         name, args = call["name"], call["args"]
         # Keep only known scalar filters in the trace, and omit lookup values.
-        allowed = {"limit", "level", "dataset", "relation", "lookup"}
+        allowed = {"limit", "level", "dataset", "relation"}
         sanitized = {
             key: value[:80] if isinstance(value, str) else value
             for key, value in args.items()

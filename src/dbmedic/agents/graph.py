@@ -52,7 +52,7 @@ def workflow(model, tools, ledger, tool_timeout):
         return END if state["stop"] else "reason"
 
     graph = StateGraph(RunState)
-    graph.add_node("reason", reasoning_node(model.bind_tools(tools.definitions, parallel_tool_calls=False)))
+    graph.add_node("reason", reasoning_node(model.bind_tools(tools.definitions, parallel_tool_calls=False), ledger))
     graph.add_node("collect", tools_node(tools, ledger, tool_timeout))
     graph.add_edge(START, "reason")
     graph.add_conditional_edges("reason", route, [END, "collect"])
