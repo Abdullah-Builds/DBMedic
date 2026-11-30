@@ -116,3 +116,34 @@ jobs:
           else
             echo "No Docker Compose configuration found."
           fi
+
+  sandbox-lifecycle:
+    name: PostgreSQL sandbox lifecycle
+    runs-on: ubuntu-latest
+    env:
+      DBMEDIC_SANDBOX_TEST_PROJECT: dbmedic-sandbox-ci
+      SANDBOX_ADMIN_PASSWORD: ci-admin-password
+      SANDBOX_EXPERIMENT_PASSWORD: ci-experiment-password
+      SANDBOX_DATABASE_URL: postgresql://dbmedic_experiment:ci-experiment-password@127.0.0.1:5433/dbmedic_sandbox
+      COMPOSE_FILE: docker/postgres/docker-compose.yml:docker/postgres/docker-compose.sandbox.yml
+      COMPOSE_PROJECT_NAME: dbmedic-sandbox-ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install sandbox test dependencies
+        run: python -m pip install pytest python-dotenv sqlalchemy 'psycopg[binary]'
+      - name: Start PostgreSQL fixtures
+        run: |
+          cp .env.example .env
+          docker compose up -d --wait postgres postgres-sandbox
+          docker compose exec -T postgres sh -ec 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < docker/postgres/provision-snapshot.psql
+      - name: Verify sandbox capture, replay, isolation and reset
+        run: python -m pytest -q tests/integration/test_sandbox_lifecycle.py
+      - name: Remove disposable fixtures
+        if: always()
+        run: |
+          if [ -f .env ]; then
+            docker compose down --volumes
+          fi

@@ -11,3 +11,5 @@ data/olist/processed/*
 data/workload_runs/
 data/fault_injections/
 evaluation/reports/*
+
+data/sandbox/
