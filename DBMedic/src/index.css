@@ -734,3 +734,26 @@ h2 {
   outline: 2px solid var(--signal);
   outline-offset: 2px;
 }
+
+.log-evidence-btn {
+  grid-column: 3;
+  justify-self: start;
+}
+
+.incident-evidence {
+  display: grid;
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.incident-evidence .panel {
+  padding: 1rem;
+}
+
+.incident-evidence li + li {
+  margin-top: 0.5rem;
+}
+
+.incident-row .browser-btn[aria-pressed="true"] {
+  border-color: currentColor;
+}

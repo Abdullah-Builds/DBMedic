@@ -2,9 +2,11 @@ type ListQuery = {
   limit?: number
   since?: string
 }
-type EventsQuery = ListQuery & { dataset?: string }
+type EvidenceQuery = ListQuery & { database?: string; until?: string }
+type EventsQuery = EvidenceQuery & { dataset?: string }
 
 export type LogEntry = {
+  database?: string | null
   timestamp: string | null
   severity: string | null
   error_message: string | null
@@ -25,6 +27,7 @@ export type Incident = {
   incident_id: string
   source: 'fault_injection' | 'elasticsearch'
   database: string | null
+  finished_at?: string
   started_at?: string
   timestamp?: string
   severity?: string | null
@@ -47,7 +50,7 @@ async function get<T>(
 
 export const api = {
   health: (signal: AbortSignal) => get<{ status: 'healthy' }>('/health', signal),
-  logs: (params: ListQuery, signal: AbortSignal) =>
+  logs: (params: EvidenceQuery, signal: AbortSignal) =>
     get<{ count: number; events: LogEntry[] }>('/api/v1/postgresql/logs', signal, params),
   events: (params: EventsQuery, signal: AbortSignal) =>
     get<{ count: number; events: MonitoringEvent[] }>('/api/v1/monitoring/events', signal, params),
