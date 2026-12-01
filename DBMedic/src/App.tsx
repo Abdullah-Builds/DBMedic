@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { PanelFeedback, type PanelStatus } from './PanelFeedback'
+import { InvestigationPanel } from './InvestigationPanel'
 import { IncidentEvidence } from './IncidentEvidence'
 import { api } from './api'
 import type { Incident, LogEntry, MonitoringEvent } from './api'
@@ -82,6 +83,7 @@ function LogStream({ logs, status, onBrowse }: {
               {onBrowse && database && timestamp && id && (
                 <button className="browser-btn log-evidence-btn" type="button" onClick={() => onBrowse({
                   incident_id: id, source: 'elasticsearch', database, timestamp,
+                  normalized_incident: row.normalized_incident,
                 })}>Browse evidence</button>
               )}
             </div>
@@ -522,7 +524,12 @@ export default function App() {
               <IncidentFeed incidents={incidentRows} status={incidents.status}
                 selection={selection} onSelect={setSelected} />
               {incidents.status === 'ready' && incidents.data.count >= REQUEST_LIMIT && <p>Incident list limit reached.</p>}
-              {selected && <IncidentEvidence key={selection} incident={selected} />}
+              {selected && (
+                <div key={selection} className="incident-evidence">
+                  <InvestigationPanel incident={selected.normalized_incident} />
+                  <IncidentEvidence incident={selected} />
+                </div>
+              )}
             </div>
           )}
           {view === 'benchmarks' && (

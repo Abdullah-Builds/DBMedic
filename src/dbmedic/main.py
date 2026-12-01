@@ -13,6 +13,7 @@ from elasticsearch import Elasticsearch
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+from .agents.incidents import incident_from_record
 from .api.routes.investigations import router as investigation_router
 from .monitoring.elk_client import (
     default_since,
@@ -78,6 +79,27 @@ def health(client: Annotated[Elasticsearch, Depends(es_client)]) -> dict[str, st
     return {"status": "healthy"}
 
 
+def with_normalized_incident(
+    row: dict[str, Any], record: dict[str, Any]
+) -> dict[str, Any]:
+    try:
+        incident = incident_from_record(record).model_dump(mode="json")
+    except ValueError:
+        incident = None
+    return {**row, "normalized_incident": incident}
+
+
+def log_with_incident(event: dict[str, Any]) -> dict[str, Any]:
+    row = normalize_event(event)
+    return with_normalized_incident(row, {
+        "source": "elasticsearch",
+        "incident_id": event.get("id"),
+        "database": row["database"],
+        "timestamp": row["timestamp"],
+        "severity": row["severity"],
+    })
+
+
 @app.get("/api/v1/postgresql/logs")
 def postgresql_logs(
     client: Annotated[Elasticsearch, Depends(es_client)],
@@ -103,7 +125,7 @@ def postgresql_logs(
         ) from exc
     return {
         "count": len(events),
-        "events": [normalize_event(event) for event in events],
+        "events": [log_with_incident(event) for event in events],
     }
 
 
@@ -183,4 +205,7 @@ def incidents(
         key=lambda item: item.get("started_at") or item.get("timestamp") or "",
         reverse=True,
     )
-    return {"count": len(results), "incidents": results[:limit]}
+    return {
+        "count": len(results),
+        "incidents": [with_normalized_incident(row, row) for row in results[:limit]],
+    }

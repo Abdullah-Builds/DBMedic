@@ -1,3 +1,5 @@
+import type { PublicIncident } from './investigationApi'
+
 type ListQuery = {
   limit?: number
   since?: string
@@ -6,6 +8,7 @@ type EvidenceQuery = ListQuery & { database?: string; until?: string }
 type EventsQuery = EvidenceQuery & { dataset?: string }
 
 export type LogEntry = {
+  normalized_incident?: PublicIncident | null
   database?: string | null
   timestamp: string | null
   severity: string | null
@@ -24,6 +27,7 @@ export type MonitoringEvent = {
 }
 
 export type Incident = {
+  normalized_incident?: PublicIncident | null
   incident_id: string
   source: 'fault_injection' | 'elasticsearch'
   database: string | null
