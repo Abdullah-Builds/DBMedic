@@ -1,0 +1,184 @@
+{
+  "$defs": {
+    "ChangeSpec": {
+      "additionalProperties": false,
+      "description": "The only deployable operation in v1 is a plain B-tree index.",
+      "properties": {
+        "operation": {
+          "const": "create_index",
+          "title": "Operation",
+          "type": "string"
+        },
+        "template_version": {
+          "const": "btree-index-v1",
+          "title": "Template Version",
+          "type": "string"
+        },
+        "schema_name": {
+          "maxLength": 63,
+          "minLength": 1,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_$]*$",
+          "title": "Schema Name",
+          "type": "string"
+        },
+        "table_name": {
+          "maxLength": 63,
+          "minLength": 1,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_$]*$",
+          "title": "Table Name",
+          "type": "string"
+        },
+        "index_name": {
+          "maxLength": 63,
+          "minLength": 1,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_$]*$",
+          "title": "Index Name",
+          "type": "string"
+        },
+        "columns": {
+          "items": {
+            "maxLength": 63,
+            "minLength": 1,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_$]*$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Columns",
+          "type": "array"
+        },
+        "method": {
+          "const": "btree",
+          "default": "btree",
+          "title": "Method",
+          "type": "string"
+        },
+        "unique": {
+          "const": false,
+          "default": false,
+          "title": "Unique",
+          "type": "boolean"
+        },
+        "tested_sql": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Tested Sql",
+          "type": "string"
+        },
+        "expected_schema_fingerprint": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Expected Schema Fingerprint",
+          "type": "string"
+        },
+        "expected_index_absent": {
+          "const": true,
+          "default": true,
+          "title": "Expected Index Absent",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "operation",
+        "template_version",
+        "schema_name",
+        "table_name",
+        "index_name",
+        "columns",
+        "tested_sql",
+        "expected_schema_fingerprint"
+      ],
+      "title": "ChangeSpec",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "deployment_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Deployment Id",
+      "type": "string"
+    },
+    "verification_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Verification Id",
+      "type": "string"
+    },
+    "target_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Target Id",
+      "type": "string"
+    },
+    "change_digest": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Change Digest",
+      "type": "string"
+    },
+    "operation": {
+      "const": "create_index",
+      "title": "Operation",
+      "type": "string"
+    },
+    "policy_version": {
+      "const": "deployment-policy-v1",
+      "default": "deployment-policy-v1",
+      "title": "Policy Version",
+      "type": "string"
+    },
+    "rendered_sql": {
+      "maxLength": 2048,
+      "minLength": 1,
+      "title": "Rendered Sql",
+      "type": "string"
+    },
+    "change": {
+      "$ref": "#/$defs/ChangeSpec"
+    },
+    "expected_schema_fingerprint": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Expected Schema Fingerprint",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    },
+    "lock_impact": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Lock Impact",
+      "type": "string"
+    },
+    "rollback_preview": {
+      "maxLength": 2048,
+      "minLength": 1,
+      "title": "Rollback Preview",
+      "type": "string"
+    }
+  },
+  "required": [
+    "deployment_id",
+    "verification_id",
+    "target_id",
+    "change_digest",
+    "operation",
+    "rendered_sql",
+    "change",
+    "expected_schema_fingerprint",
+    "created_at",
+    "expires_at",
+    "lock_impact",
+    "rollback_preview"
+  ],
+  "title": "DeploymentPlan",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:dbmedic:deployment:schema:deployment-plan-v1"
+}

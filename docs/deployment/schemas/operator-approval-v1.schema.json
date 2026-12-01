@@ -1,0 +1,117 @@
+{
+  "$defs": {
+    "SignedProvenance": {
+      "additionalProperties": false,
+      "properties": {
+        "algorithm": {
+          "const": "Ed25519",
+          "default": "Ed25519",
+          "title": "Algorithm",
+          "type": "string"
+        },
+        "key_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[^\\s]+$",
+          "title": "Key Id",
+          "type": "string"
+        },
+        "signature": {
+          "maxLength": 88,
+          "minLength": 88,
+          "pattern": "^[A-Za-z0-9+/]{86}==$",
+          "title": "Signature",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key_id",
+        "signature"
+      ],
+      "title": "SignedProvenance",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "approval_version": {
+      "const": "dbmedic.approval.v1",
+      "default": "dbmedic.approval.v1",
+      "title": "Approval Version",
+      "type": "string"
+    },
+    "deployment_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Deployment Id",
+      "type": "string"
+    },
+    "target_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Target Id",
+      "type": "string"
+    },
+    "verification_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Verification Id",
+      "type": "string"
+    },
+    "change_digest": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Change Digest",
+      "type": "string"
+    },
+    "operation": {
+      "const": "create_index",
+      "title": "Operation",
+      "type": "string"
+    },
+    "policy_version": {
+      "const": "deployment-policy-v1",
+      "default": "deployment-policy-v1",
+      "title": "Policy Version",
+      "type": "string"
+    },
+    "issued_at": {
+      "format": "date-time",
+      "title": "Issued At",
+      "type": "string"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    },
+    "nonce": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Nonce",
+      "type": "string"
+    },
+    "principal": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Principal",
+      "type": "string"
+    },
+    "provenance": {
+      "$ref": "#/$defs/SignedProvenance"
+    }
+  },
+  "required": [
+    "deployment_id",
+    "target_id",
+    "verification_id",
+    "change_digest",
+    "operation",
+    "issued_at",
+    "expires_at",
+    "nonce",
+    "principal",
+    "provenance"
+  ],
+  "title": "OperatorApproval",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:dbmedic:deployment:schema:operator-approval-v1"
+}
