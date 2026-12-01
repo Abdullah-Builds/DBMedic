@@ -134,3 +134,26 @@ committed lab table that stays available until reset. Compare its lookup
 plan before and after creating the proposed index using the sandbox
 experiment login. Connection saturation requires compatible sandbox
 capacity and reserves at least one client slot for remediation.
+
+### Verify an agent remediation
+
+The investigation report may include a single-statement PostgreSQL fix in
+`report.remediation.sql`. For this missing-index fixture, the SQL must target
+`{{incident_table}}` and its `lookup_key` column. Save the full JSON response from
+`POST /api/v1/investigations` as `investigation.json`. After replay reports
+`completed`, inspect the SQL and run verification with explicit operator
+approval:
+
+```bash
+python -m src.dbmedic.sandbox.manager --project postgres verify \
+  --incident-id INCIDENT_UUID --recommendation investigation.json --approved
+```
+
+Verification currently supports `missing-index` replays. It runs the recorded
+lookup five times before and after the candidate, compares median execution
+time and query plan, and checks table data plus returned rows. SQL runs in a
+transaction and commits only when all checks pass; failed candidates roll
+back. The command writes a JSON report under
+`data/sandbox/postgres/verification/` and exits nonzero when rejected. Other
+incident scenarios are rejected until they have repeatable benchmark workloads
+and correctness checks.
