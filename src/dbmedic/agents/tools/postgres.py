@@ -98,10 +98,15 @@ INDEX_QUERY = """
 
 @server.tool()
 def list_indexes(relation: str, limit: Limit = 15) -> ToolObservation:
-    """List actual indexes for an approved Olist relation in the configured schema."""
+    """List indexes for an approved Olist relation, optionally schema-qualified."""
+    schema = target()[1]
+    if "." in relation:
+        relation_schema, relation = relation.rsplit(".", 1)
+        if relation_schema != schema:
+            raise ValueError("Relation schema does not match the configured target")
     if relation not in TABLES:
         raise ValueError("Unknown Olist relation")
-    return examine(INDEX_QUERY, (target()[1], [relation]), limit)
+    return examine(INDEX_QUERY, (schema, [relation]), limit)
 
 
 @server.tool()

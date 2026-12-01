@@ -1,0 +1,22 @@
+\set ON_ERROR_STOP on
+\getenv controller_password DBMEDIC_DEPLOYMENT_CONTROLLER_PASSWORD
+\getenv probe_password DBMEDIC_DEPLOYMENT_PROBE_PASSWORD
+
+-- Run once as a database administrator in the intended deployment database.
+-- Provide both passwords and the schema/table variables before invocation.
+BEGIN;
+CREATE ROLE dbmedic_managed_owner NOLOGIN;
+CREATE ROLE dbmedic_controller LOGIN NOINHERIT PASSWORD :'controller_password';
+CREATE ROLE dbmedic_deployment_probe LOGIN NOINHERIT PASSWORD :'probe_password';
+GRANT dbmedic_managed_owner TO dbmedic_controller WITH INHERIT FALSE, SET TRUE;
+
+CREATE SCHEMA dbmedic_deployment AUTHORIZATION dbmedic_controller;
+REVOKE ALL ON SCHEMA dbmedic_deployment FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system()
+  TO dbmedic_controller, dbmedic_deployment_probe;
+GRANT USAGE, CREATE ON SCHEMA :"managed_schema" TO dbmedic_managed_owner;
+GRANT USAGE ON SCHEMA :"managed_schema" TO dbmedic_deployment_probe;
+ALTER TABLE :"managed_schema".:"managed_table" OWNER TO dbmedic_managed_owner;
+GRANT SELECT ON TABLE :"managed_schema".:"managed_table" TO dbmedic_deployment_probe;
+ALTER ROLE dbmedic_deployment_probe SET default_transaction_read_only = on;
+COMMIT;

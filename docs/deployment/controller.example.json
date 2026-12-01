@@ -1,0 +1,24 @@
+{
+  "database": "dbmedic",
+  "target_id": "REPLACE_WITH_MAIN_CLUSTER_ID/dbmedic",
+  "system_identifier": "REPLACE_WITH_MAIN_CLUSTER_ID",
+  "allowed_relations": {
+    "dbmedic_managed.deployment_lookup_fixture": ["lookup_key"]
+  },
+  "artifact_directory": "/path/to/trusted-verifier-artifacts",
+  "verifier_keys": {
+    "sandbox-verifier": "REPLACE_WITH_VERIFIER_PUBLIC_KEY"
+  },
+  "operator_keys": {
+    "course-operator": "REPLACE_WITH_OPERATOR_PUBLIC_KEY"
+  },
+  "evidence_url": "http://127.0.0.1:8000",
+  "recovery_probe": {
+    "role": "dbmedic_deployment_probe",
+    "schema": "dbmedic_managed",
+    "table": "deployment_lookup_fixture",
+    "column": "lookup_key",
+    "observation_seconds": 60,
+    "ingestion_grace_seconds": 30
+  }
+}
