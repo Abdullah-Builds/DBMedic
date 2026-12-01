@@ -1,0 +1,38 @@
+# DBMedic frontend
+
+## Local development
+
+Use Node.js 24 LTS and npm for the frontend. Start the API in one terminal
+from the repository root:
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+uvicorn src.dbmedic.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+In a second terminal, start from the repository root:
+
+```sh
+cd DBMedic
+npm ci
+npm run dev
+```
+
+Open http://localhost:3000. Vite proxies `/api/v1` and `/health` to
+`http://127.0.0.1:8000`. The shell renders if the API is down and offers a
+retry. A healthy `/health` response confirms API and Elasticsearch availability;
+it does not check PostgreSQL or Kibana.
+
+Start the monitoring stack as described in the [main README](../README.md#postgresql-monitoring)
+to populate the dashboard. For a deployed build, serve `dist/` and forward
+`/api/v1` and `/health` to FastAPI on the same origin.
+
+## Checks
+
+```sh
+npm run typecheck
+npm test -- --run
+npm run build
+```
