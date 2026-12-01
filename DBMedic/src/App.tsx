@@ -1,50 +1,56 @@
-import { useState, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import { api } from './api'
+import type { Incident, LogEntry, MonitoringEvent } from './api'
+import { useResource } from './useResource'
 
 // ─── Utilities ────────────────────────────────────────────────────────────────
 
-function severity(item) {
-  const level = (item.level || item.severity || '').toLowerCase()
+function severity(value?: string | null) {
+  const level = (value ?? '').toLowerCase()
   if (['error', 'critical', 'fatal'].includes(level)) return 'critical'
   if (['warn', 'warning'].includes(level)) return 'caution'
   if (['info', 'information'].includes(level)) return 'info'
   return 'muted'
 }
 
-function ts(raw) {
-  if (!raw) return '—'
-  try {
-    return new Date(raw).toLocaleTimeString('en-GB', { hour12: false })
-  } catch {
-    return raw
-  }
+function ts(raw?: string | null) {
+  const date = raw ? new Date(raw) : null
+  return date && Number.isFinite(date.getTime())
+    ? date.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC')
+    : '—'
 }
 
-function useInterval(fn, ms) {
-  const ref = useRef(fn)
-  useEffect(() => { ref.current = fn })
-  useEffect(() => {
-    const id = setInterval(() => ref.current(), ms)
-    return () => clearInterval(id)
-  }, [ms])
+type Status = 'healthy' | 'checking' | 'check failed'
+type PanelStatus = 'loading' | 'ready' | 'failed'
+type View = 'dashboard' | 'elastic' | 'logs' | 'events' | 'incidents' | 'benchmarks'
+
+function PanelFeedback({ status, empty, children }: {
+  status: PanelStatus
+  empty: boolean
+  children: ReactNode
+}) {
+  if (status === 'failed') return <p className="empty-state" role="status">Unable to load this source.</p>
+  if (status === 'ready' && empty) return <p className="empty-state">{children}</p>
+  return null
 }
 
 // ─── Status dot ───────────────────────────────────────────────────────────────
 
-function StatusDot({ status }) {
+function StatusDot({ status }: { status: Status }) {
   const cls = status === 'healthy' ? 'dot-ok' : status === 'checking' ? 'dot-loading' : 'dot-err'
   return <span className={`status-dot ${cls}`} aria-label={status} />
 }
 
 // ─── Severity chip ─────────────────────────────────────────────────────────────
 
-function Chip({ level }) {
+function Chip({ level }: { level: ReturnType<typeof severity> }) {
   return <span className={`chip chip-${level}`}>{level}</span>
 }
 
 // ─── Stat tile ────────────────────────────────────────────────────────────────
 
-function StatTile({ label, value, sub, accent }) {
+function StatTile({ label, value, sub, accent }: { label: string; value?: number; sub?: string; accent?: string }) {
   return (
     <div className={`stat-tile ${accent ? 'stat-tile--' + accent : ''}`}>
       <span className="stat-value">{value ?? '—'}</span>
@@ -56,8 +62,8 @@ function StatTile({ label, value, sub, accent }) {
 
 // ─── Log stream ───────────────────────────────────────────────────────────────
 
-function LogStream({ logs, loading }) {
-  const bottomRef = useRef(null)
+function LogStream({ logs, status }: { logs: LogEntry[]; status: PanelStatus }) {
+  const bottomRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [logs])
@@ -66,17 +72,15 @@ function LogStream({ logs, loading }) {
     <section className="panel log-panel">
       <header className="panel-header">
         <h2>PostgreSQL logs</h2>
-        {loading && <span className="loading-pill">fetching</span>}
+        {status === 'loading' && <span className="loading-pill">fetching</span>}
       </header>
       <div className="log-scroll" role="log" aria-live="polite" aria-label="PostgreSQL log stream">
-        {logs.length === 0 && !loading && (
-          <p className="empty-state">No log entries in the last 24 hours.</p>
-        )}
-        {logs.map((row, i) => (
-          <div key={i} className={`log-row log-row--${severity(row)}`}>
-            <span className="log-ts">{ts(row.timestamp ?? row['@timestamp'])}</span>
-            <Chip level={severity(row)} />
-            <span className="log-msg">{row.message ?? row.msg ?? JSON.stringify(row)}</span>
+        <PanelFeedback status={status} empty={logs.length === 0}>No log entries in the last 24 hours.</PanelFeedback>
+        {[...logs].reverse().map((row, i) => (
+          <div key={row.event.id ?? i} className={`log-row log-row--${severity(row.severity)}`}>
+            <span className="log-ts">{ts(row.timestamp)}</span>
+            <Chip level={severity(row.severity)} />
+            <span className="log-msg">{row.error_message ?? 'No message recorded'}</span>
           </div>
         ))}
         <div ref={bottomRef} />
@@ -87,24 +91,25 @@ function LogStream({ logs, loading }) {
 
 // ─── Incidents feed ───────────────────────────────────────────────────────────
 
-function IncidentFeed({ incidents, loading }) {
+function IncidentFeed({ incidents, status }: { incidents: Incident[]; status: PanelStatus }) {
   return (
     <section className="panel incident-panel">
       <header className="panel-header">
         <h2>Incidents</h2>
-        {loading && <span className="loading-pill">fetching</span>}
+        {status === 'loading' && <span className="loading-pill">fetching</span>}
       </header>
-      {incidents.length === 0 && !loading && (
-        <p className="empty-state">No incidents detected.</p>
-      )}
+      <PanelFeedback status={status} empty={incidents.length === 0}>No incidents recorded.</PanelFeedback>
       <ul className="incident-list">
-        {incidents.map((inc, i) => (
-          <li key={i} className={`incident-row incident-row--${severity(inc)}`}>
+        {incidents.map(inc => (
+          <li key={`${inc.source}:${inc.incident_id}`} className={`incident-row incident-row--${severity(inc.severity)}`}>
             <div className="incident-header-row">
-              <Chip level={severity(inc)} />
-              <span className="incident-ts">{ts(inc.timestamp ?? inc['@timestamp'])}</span>
+              <Chip level={severity(inc.severity)} />
+              <span className="incident-ts">{ts(inc.started_at ?? inc.timestamp)}</span>
             </div>
-            <p className="incident-msg">{inc.message ?? inc.description ?? inc.type ?? JSON.stringify(inc)}</p>
+            <p className="incident-msg">{inc.database ?? 'Database unknown'}</p>
+            {inc.source === 'elasticsearch' && inc.error_message && (
+              <p className="incident-msg">{inc.error_message}</p>
+            )}
             {inc.source && <span className="incident-source">{inc.source}</span>}
           </li>
         ))}
@@ -116,11 +121,12 @@ function IncidentFeed({ incidents, loading }) {
 // ─── Monitoring events table ──────────────────────────────────────────────────
 
 const DATASETS = [
-  '', 'postgresql.activity', 'postgresql.bgwriter', 'postgresql.database',
-  'postgresql.locks', 'postgresql.replication', 'postgresql.stat_statements'
+  '', 'postgresql.activity', 'postgresql.bgwriter', 'postgresql.database', 'postgresql.log',
 ]
 
-function EventsTable({ events, loading, dataset, onDataset }) {
+function EventsTable({ events, status, dataset, onDataset }: {
+  events: MonitoringEvent[]; status: PanelStatus; dataset: string; onDataset: (dataset: string) => void
+}) {
   return (
     <section className="panel events-panel">
       <header className="panel-header">
@@ -137,14 +143,11 @@ function EventsTable({ events, loading, dataset, onDataset }) {
               <option key={d} value={d}>{d || 'All datasets'}</option>
             ))}
           </select>
-          {loading && <span className="loading-pill">fetching</span>}
+          {status === 'loading' && <span className="loading-pill">fetching</span>}
         </div>
       </header>
-      {events.length === 0 && !loading ? (
-        <p className="empty-state">
-          No events yet. Start the Elastic Agent to ship PostgreSQL metrics.
-        </p>
-      ) : (
+      <PanelFeedback status={status} empty={events.length === 0}>No events in this dataset.</PanelFeedback>
+      {events.length > 0 && (
         <div className="table-scroll">
           <table className="events-table" aria-label="Monitoring events">
             <thead>
@@ -156,10 +159,10 @@ function EventsTable({ events, loading, dataset, onDataset }) {
             </thead>
             <tbody>
               {events.map((ev, i) => (
-                <tr key={i} className={`event-row event-row--${severity(ev)}`}>
-                  <td className="mono">{ts(ev.timestamp ?? ev['@timestamp'])}</td>
-                  <td className="mono">{ev.dataset ?? ev.data_stream?.dataset ?? '—'}</td>
-                  <td>{ev.message ?? ev.msg ?? JSON.stringify(ev)}</td>
+                <tr key={ev.id ?? i} className={`event-row event-row--${severity(ev.log?.level)}`}>
+                  <td className="mono">{ts(ev['@timestamp'])}</td>
+                  <td className="mono">{ev.data_stream?.dataset ?? ev.event?.dataset ?? '—'}</td>
+                  <td>{ev.message ?? (ev.postgresql ? JSON.stringify(ev.postgresql) : '—')}</td>
                 </tr>
               ))}
             </tbody>
@@ -182,7 +185,7 @@ const PIPELINE = [
   { id: 'deploy', label: 'Deploy to main DB' },
 ]
 
-function AgentPipeline({ incidentCount }) {
+function AgentPipeline({ incidentCount }: { incidentCount: number }) {
   // Visual-only: shows the agent's conceptual loop
   const active = incidentCount > 0 ? 'detect' : null
   return (
@@ -217,13 +220,13 @@ function ElasticWindow({ full = false }) {
   const [frameSrc, setFrameSrc] = useState(ELASTIC_TABS[0].url)
   const [reloadKey, setReloadKey] = useState(0)
 
-  function selectTab(tab) {
+  function selectTab(tab: (typeof ELASTIC_TABS)[number]) {
     setActiveTab(tab.id)
     setUrlInput(tab.url)
     setFrameSrc(tab.url)
   }
 
-  function handleNavigate(e) {
+  function handleNavigate(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const trimmed = urlInput.trim()
     if (trimmed) setFrameSrc(trimmed)
@@ -293,8 +296,10 @@ function ElasticWindow({ full = false }) {
 
 // ─── Sidebar nav ──────────────────────────────────────────────────────────────
 
-function Sidebar({ view, onView, healthStatus, incidentCount }) {
-  const NAV = [
+function Sidebar({ view, onView, healthStatus, incidentCount }: {
+  view: View; onView: (view: View) => void; healthStatus: Status; incidentCount: number
+}) {
+  const NAV: { id: View; label: string }[] = [
     { id: 'dashboard', label: 'Dashboard' },
     { id: 'elastic', label: 'Elasticsearch' },
     { id: 'logs', label: 'Logs' },
@@ -342,7 +347,7 @@ function Sidebar({ view, onView, healthStatus, incidentCount }) {
 
 // ─── Top bar ─────────────────────────────────────────────────────────────────
 
-function Topbar({ live, onToggle, healthStatus }) {
+function Topbar({ live, onToggle, healthStatus }: { live: boolean; onToggle: () => void; healthStatus: Status }) {
   return (
     <header className="topbar" role="banner">
       <span className="topbar-title">
@@ -363,33 +368,36 @@ function Topbar({ live, onToggle, healthStatus }) {
 
 // ─── Dashboard summary ────────────────────────────────────────────────────────
 
-function Dashboard({ logs, events, incidents, incLoading, logLoading, evLoading }) {
-  const critical = incidents.filter(i => severity(i) === 'critical').length
+function Dashboard({ logs, events, incidents, incStatus, logStatus, evStatus }: {
+  logs: LogEntry[]; events: MonitoringEvent[]; incidents: Incident[]
+  incStatus: PanelStatus; logStatus: PanelStatus; evStatus: PanelStatus
+}) {
+  const critical = incidents.filter(i => severity(i.severity) === 'critical').length
   return (
     <div className="dashboard-view">
       <h1>System health</h1>
       <div className="stat-row">
         <StatTile
           label="Incidents"
-          value={incidents.length}
-          sub={critical > 0 ? `${critical} critical` : 'none critical'}
+          value={incStatus === 'ready' ? incidents.length : undefined}
+          sub={incStatus === 'ready' ? `${critical} critical in latest batch` : 'unavailable'}
           accent={critical > 0 ? 'critical' : undefined}
         />
         <StatTile
           label="Log entries"
-          value={logs.length}
-          sub="last 24 h"
+          value={logStatus === 'ready' ? logs.length : undefined}
+          sub="up to 100 in the last 24 h"
         />
         <StatTile
           label="Monitoring events"
-          value={events.length}
-          sub="last 24 h"
+          value={evStatus === 'ready' ? events.length : undefined}
+          sub="up to 100 in the last 24 h"
         />
       </div>
 
       <div className="split-row">
-        <IncidentFeed incidents={incidents.slice(0, 10)} loading={incLoading} />
-        <LogStream logs={logs.slice(-40)} loading={logLoading} />
+        <IncidentFeed incidents={incidents.slice(0, 10)} status={incStatus} />
+        <LogStream logs={logs.slice(0, 40)} status={logStatus} />
       </div>
 
       <ElasticWindow />
@@ -399,58 +407,40 @@ function Dashboard({ logs, events, incidents, incLoading, logLoading, evLoading 
 
 // ─── App root ─────────────────────────────────────────────────────────────────
 
+const REQUEST_LIMIT = 100
+const loadHealth = (signal: AbortSignal) => api.health(signal)
+const loadLogs = (signal: AbortSignal) => api.logs({ limit: REQUEST_LIMIT }, signal)
+const loadEvents = (signal: AbortSignal) => api.events({ limit: REQUEST_LIMIT }, signal)
+const loadIncidents = (signal: AbortSignal) => api.incidents({ limit: REQUEST_LIMIT }, signal)
+
 export default function App() {
-  const [view, setView] = useState('dashboard')
+  const [view, setView] = useState<View>('dashboard')
   const [live, setLive] = useState(true)
-  const [healthStatus, setHealthStatus] = useState('checking')
-
-  const [logs, setLogs] = useState([])
-  const [events, setEvents] = useState([])
-  const [incidents, setIncidents] = useState([])
   const [dataset, setDataset] = useState('')
+  const [refresh, setRefresh] = useState(0)
+  const [poll, setPoll] = useState(0)
+  const loadSelectedEvents = useCallback(
+    (signal: AbortSignal) => api.events({ limit: REQUEST_LIMIT, dataset }, signal),
+    [dataset],
+  )
+  const health = useResource(loadHealth, refresh, poll)
+  const logs = useResource(loadLogs, refresh, poll)
+  const incidents = useResource(loadIncidents, refresh, poll)
+  // Keep the overview independent of the filter on the dedicated events view.
+  const events = useResource(dataset && view === 'events' ? loadSelectedEvents : loadEvents, refresh, poll)
 
-  const [logLoading, setLogLoading] = useState(false)
-  const [evLoading, setEvLoading] = useState(false)
-  const [incLoading, setIncLoading] = useState(false)
+  useEffect(() => {
+    if (!live) return
+    const id = setInterval(() => setPoll(value => value + 1), 15000)
+    return () => clearInterval(id)
+  }, [live])
 
-  async function fetchAll() {
-    // Health
-    try {
-      const h = await api.health()
-      setHealthStatus(h.status === 'healthy' ? 'healthy' : 'check failed')
-    } catch {
-      setHealthStatus('check failed')
-    }
-
-    // Logs
-    setLogLoading(true)
-    try {
-      const r = await api.logs({ limit: 100 })
-      setLogs(Array.isArray(r) ? r : r.events ?? r.logs ?? r.data ?? [])
-    } catch { setLogs([]) }
-    finally { setLogLoading(false) }
-
-    // Monitoring events
-    setEvLoading(true)
-    try {
-      const params = { limit: 100 }
-      if (dataset) params.dataset = dataset
-      const r = await api.events(params)
-      setEvents(Array.isArray(r) ? r : r.events ?? r.data ?? [])
-    } catch { setEvents([]) }
-    finally { setEvLoading(false) }
-
-    // Incidents
-    setIncLoading(true)
-    try {
-      const r = await api.incidents({ limit: 100 })
-      setIncidents(Array.isArray(r) ? r : r.incidents ?? r.data ?? [])
-    } catch { setIncidents([]) }
-    finally { setIncLoading(false) }
-  }
-
-  useEffect(() => { fetchAll() }, [dataset])
-  useInterval(() => { if (live) fetchAll() }, 15000)
+  const healthStatus: Status = health.status === 'loading'
+    ? 'checking'
+    : health.status === 'ready' && health.data.status === 'healthy' ? 'healthy' : 'check failed'
+  const logRows = logs.status === 'ready' ? logs.data.events : []
+  const eventRows = events.status === 'ready' ? events.data.events : []
+  const incidentRows = incidents.status === 'ready' ? incidents.data.incidents : []
 
   return (
     <div className="app-shell">
@@ -460,23 +450,23 @@ export default function App() {
           view={view}
           onView={setView}
           healthStatus={healthStatus}
-          incidentCount={incidents.length}
+          incidentCount={incidentRows.length}
         />
         <main className="main-content" id="main" tabIndex={-1}>
           {healthStatus === 'check failed' && (
             <section className="connection-error" role="alert">
               <p>Unable to confirm API and Elasticsearch availability. Check the API at http://127.0.0.1:8000 and Elasticsearch, then retry.</p>
-              <button className="browser-btn" onClick={fetchAll}>Retry connection</button>
+              <button className="browser-btn" onClick={() => setRefresh(value => value + 1)}>Retry connection</button>
             </section>
           )}
           {view === 'dashboard' && (
             <Dashboard
-              logs={logs}
-              events={events}
-              incidents={incidents}
-              logLoading={logLoading}
-              evLoading={evLoading}
-              incLoading={incLoading}
+              logs={logRows}
+              events={eventRows}
+              incidents={incidentRows}
+              logStatus={logs.status}
+              evStatus={events.status}
+              incStatus={incidents.status}
             />
           )}
           {view === 'elastic' && (
@@ -488,15 +478,15 @@ export default function App() {
           {view === 'logs' && (
             <div className="full-view">
               <h1>PostgreSQL logs</h1>
-              <LogStream logs={logs} loading={logLoading} />
+              <LogStream logs={logRows} status={logs.status} />
             </div>
           )}
           {view === 'events' && (
             <div className="full-view">
               <h1>Monitoring events</h1>
               <EventsTable
-                events={events}
-                loading={evLoading}
+                events={eventRows}
+                status={events.status}
                 dataset={dataset}
                 onDataset={setDataset}
               />
@@ -505,7 +495,7 @@ export default function App() {
           {view === 'incidents' && (
             <div className="full-view">
               <h1>Incidents</h1>
-              <IncidentFeed incidents={incidents} loading={incLoading} />
+              <IncidentFeed incidents={incidentRows} status={incidents.status} />
             </div>
           )}
           {view === 'benchmarks' && (
