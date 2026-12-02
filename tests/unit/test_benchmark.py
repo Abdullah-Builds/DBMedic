@@ -44,7 +44,10 @@ def test_offline_experiment(tmp_path, verified):
             "incident_id": scenario, "source": "fault_injection", "status": "completed",
             "scenario": scenario, "database": "test", "started_at": STAMP, "finished_at": STAMP,
         })
-        write(tmp_path / f"{scenario}-result.json", result(scenario, hypothesis))
+        payload = result(scenario, hypothesis)
+        if verified:
+            payload["raw_model_response"] = {"text": "must not persist"}
+        write(tmp_path / f"{scenario}-result.json", payload)
         cases.append({"record": f"{scenario}.json", "replay_result": f"{scenario}-result.json"})
     write(tmp_path / "manifest.json", {"model": "fixture", "tool_budget": 8, "cases": cases})
     directory = tmp_path / "run"
@@ -55,6 +58,7 @@ def test_offline_experiment(tmp_path, verified):
     assert report["results"]["replay"]["overall"]["findings"]["unknown_citation"] == 4
     assert report["results"]["replay"]["overall"]["findings"]["rejected_tool_request"] == 4
     assert "must not persist" not in (directory / "experiment.json").read_text()
+    assert "raw_model_response" not in (directory / "experiment.json").read_text()
 
     recommendation = directory / "episodes/episode-00001.json"
     write(tmp_path / "recommendation.json", read(recommendation)["result"]["report"])

@@ -8,20 +8,17 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from src.dbmedic.agents.graph import InvestigationResult
-from src.dbmedic.agents.schemas import Detail, InvestigationReport, Remediation
+from src.dbmedic.agents.nodes.investigate import TraceEntry
+from src.dbmedic.agents.schemas import Contract, InvestigationReport
+from src.dbmedic.agents.tools.common import ToolObservation
 
 
-class BenchmarkRemediation(Remediation):
-    sql: Detail | None = None
+class BenchmarkResult(Contract):
+    report: InvestigationReport
+    evidence: dict[str, ToolObservation]
+    trace: tuple[TraceEntry, ...]
+    completion_reason: str
 
-
-class BenchmarkReport(InvestigationReport):
-    remediation: BenchmarkRemediation | None = None
-
-
-class BenchmarkResult(InvestigationResult):
-    report: BenchmarkReport
 
 Scenario = Literal["missing-index", "lock-contention", "long-transaction", "connection-saturation"]
 
