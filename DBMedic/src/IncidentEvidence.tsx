@@ -1,11 +1,11 @@
 import { useCallback, useMemo } from 'react'
 import { PanelFeedback } from './PanelFeedback'
 import { api, type Incident, type MonitoringEvent } from './api'
+import { logEventWindow } from './logEventWindow'
 import { monitoringMessage } from './monitoringMessage'
 import { useResource } from './useResource'
 
 const EVIDENCE_LIMIT = 100
-const EVENT_PADDING_MS = 5 * 60 * 1000
 
 function EvidenceSource<T>({ title, load, describe }: {
   title: string
@@ -56,16 +56,24 @@ function EvidenceWindow({ database, since, until }: { database: string; since: s
 export function IncidentEvidence({ incident }: { incident: Incident }) {
   const isElasticsearchEvent = incident.source === 'elasticsearch'
   const eventTime = Date.parse(incident.timestamp ?? '')
-  const start = isElasticsearchEvent ? eventTime - EVENT_PADDING_MS : Date.parse(incident.started_at ?? '')
-  const end = isElasticsearchEvent ? eventTime + EVENT_PADDING_MS : Date.parse(incident.finished_at ?? '')
+  const window = isElasticsearchEvent
+    ? logEventWindow(incident.timestamp)
+    : incidentWindow(incident.started_at, incident.finished_at)
   const eventTimestamp = isElasticsearchEvent && Number.isFinite(eventTime)
     ? new Date(eventTime).toISOString()
     : undefined
   return <section className="incident-evidence" aria-label="Selected incident evidence">
     <h2>Evidence for {isElasticsearchEvent ? 'log event' : 'incident'} {incident.incident_id}</h2>
     {eventTimestamp && <p>Elasticsearch · <time dateTime={eventTimestamp}>{eventTimestamp}</time></p>}
-    {incident.database && Number.isFinite(start) && Number.isFinite(end) && end >= start
-      ? <EvidenceWindow database={incident.database} since={new Date(start).toISOString()} until={new Date(end).toISOString()} />
+    {incident.database && window
+      ? <EvidenceWindow database={incident.database} since={window.start} until={window.end} />
       : <p>Evidence unavailable because the database or incident window is missing or invalid.</p>}
   </section>
+}
+
+function incidentWindow(startedAt?: string | null, finishedAt?: string | null) {
+  const start = Date.parse(startedAt ?? '')
+  const end = Date.parse(finishedAt ?? '')
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined
+  return { start: new Date(start).toISOString(), end: new Date(end).toISOString() }
 }

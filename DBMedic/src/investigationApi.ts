@@ -1,3 +1,5 @@
+import { logEventWindow } from './logEventWindow'
+
 type EvidenceReference = { source: string; source_id: string }
 type Observation = { description: string; provenance: EvidenceReference }
 
@@ -66,12 +68,13 @@ async function failureMessage(response: Response) {
 }
 
 export async function investigate(incident: PublicIncident, signal: AbortSignal): Promise<InvestigationResult> {
+  const window = incident.source === 'elasticsearch' ? logEventWindow(incident.window.start) : undefined
   const timeout = AbortSignal.timeout(135_000)
   try {
     const response = await fetch('/api/v1/investigations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ incident }),
+      body: JSON.stringify({ incident: window ? { ...incident, window } : incident }),
       signal: AbortSignal.any([signal, timeout]),
     })
     if (!response.ok) throw new InvestigationRequestError(await failureMessage(response))

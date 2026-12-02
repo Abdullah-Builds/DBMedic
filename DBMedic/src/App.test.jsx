@@ -159,7 +159,9 @@ it('submits only the normalized incident from either entry point and ignores lat
   expect(await screen.findByText('Log hypothesis')).toBeTruthy()
   expect(screen.getByText('Query plan')).toBeTruthy()
   expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/investigations')
-  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ incident: log })
+  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+    incident: { ...log, window: { start: '2026-01-01T09:55:00.000Z', end: '2026-01-01T10:05:00.000Z' } },
+  })
   expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
   await act(async () => finishFirst(result('injection', 'Old hypothesis')))
   expect(screen.queryByText('Old hypothesis')).toBeNull()
