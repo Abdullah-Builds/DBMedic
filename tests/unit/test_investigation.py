@@ -9,7 +9,12 @@ from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 
 from src.dbmedic.agents.context import DatabaseTarget, build_context
-from src.dbmedic.agents.graph import ModelDiagnosis, complete_or_partial, investigate
+from src.dbmedic.agents.graph import (
+    REPORT_MAX_TOKENS,
+    ModelDiagnosis,
+    complete_or_partial,
+    investigate,
+)
 from src.dbmedic.agents.nodes.investigate import Ledger
 from src.dbmedic.agents.recorded import recorded_observation
 from src.dbmedic.agents.schemas import Incident
@@ -171,7 +176,10 @@ def test_groq_rejection_is_reported_as_http_502(monkeypatch, caplog, stage):
     assert len(requests) == (1 if stage == "reasoning" else 2)
     assert requests[0]["tools"][0]["function"]["name"] == "active_queries"
     if stage == "synthesis":
-        assert requests[1]["tools"][0]["function"]["name"] == "ModelDiagnosis"
+        assert "tools" not in requests[1]
+        assert requests[1]["max_completion_tokens"] == REPORT_MAX_TOKENS
+        assert requests[1]["response_format"]["type"] == "json_schema"
+        assert requests[1]["response_format"]["json_schema"]["strict"] is True
         tool_message = next(message for message in requests[1]["messages"] if message["role"] == "tool")
         assert tool_message["tool_call_id"] == "call-1"
 
@@ -311,3 +319,30 @@ def test_incomplete_diagnosis_is_kept_as_partial():
     assert kept.status == "partial"
     assert kept.root_cause_hypothesis == "A lookup lost its index."
     assert "supporting_evidence_ids, remediation" in kept.missing_evidence[0]
+
+
+def test_truncated_report_is_named_in_the_partial_result():
+    def respond(request):
+        reporting = "response_format" in json.loads(request.content)
+        return httpx.Response(200, json={
+            "id": "fixture", "object": "chat.completion", "created": 0, "model": "fixture-model",
+            "choices": [{
+                "index": 0, "finish_reason": "length" if reporting else "stop",
+                "message": {"role": "assistant", "content": '{"status":' if reporting else "DONE"},
+            }],
+        })
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            model = ChatOpenAI(
+                model="fixture-model", api_key="fixture", max_retries=0,
+                base_url="https://groq.invalid/openai/v1", http_async_client=client,
+            )
+            tools = Tools()
+            tools.definitions = []
+            context = build_context(INCIDENT, targets={INCIDENT.database: DatabaseTarget(schema_name="public")})
+            return await investigate(context, model, tools, Ledger())
+
+    result = asyncio.run(run())
+    assert result.report.status == "partial"
+    assert result.completion_reason == "The model's report was cut off at its token limit."

@@ -1,127 +1,106 @@
-"""Diagnose the local missing-index demo from recorded PostgreSQL plans."""
+"""Investigate recorded incident measurements without a model or live diagnostics."""
 
-import json
-import logging
-import os
-from pathlib import Path
+import asyncio
+import re
 from time import monotonic
 
-from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from .graph import InvestigationResult
 from .nodes.investigate import Ledger, TraceEntry
-from .schemas import Incident, InvestigationReport, Remediation, TimeWindow
+from .recorded import LAB_TABLE, recorded_observation
+from .schemas import Incident, InvestigationReport, Remediation
 from .tools.common import ToolObservation
 
-logger = logging.getLogger(__name__)
-DEFAULT_RECORDS = Path(__file__).resolve().parents[3] / "data/fault_injections/incidents.jsonl"
+STEP_SECONDS = 0.6  # Keeps each replayed step visible. Recorded latencies exclude it.
+INDEX_SCANS = ("Index Scan", "Index Only Scan", "Bitmap Heap Scan")
+NAME = r"[a-z_][a-z0-9_]*"
 
 
-def matching_record(incident: Incident) -> dict | None:
-    records = Path(os.getenv("FAULT_INJECTION_RECORD", DEFAULT_RECORDS))
-    with records.open(encoding="utf-8") as source:
-        for line in source:
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(record, dict) or record.get("incident_id") != incident.incident_id:
-                continue
-            target = record.get("target")
-            if (
-                record.get("status") != "completed"
-                or record.get("scenario") != "missing-index"
-                or not isinstance(target, dict)
-                or target.get("database") != incident.database
-            ):
-                continue
-            try:
-                window = TimeWindow(start=record.get("started_at"), end=record.get("finished_at"))
-            except ValidationError:
-                continue
-            if window.end is not None and window == incident.window:
-                return record
-    return None
+def _find(plan: dict, key: str):
+    """Return the first value for key in a recorded plan tree."""
+    if plan.get(key) is not None:
+        return plan[key]
+    return next((value for child in plan.get("Plans", []) if (value := _find(child, key)) is not None), None)
 
 
-def recorded_plans(incident: Incident) -> dict | None:
-    record = matching_record(incident)
-    symptoms = record.get("symptoms") if record is not None else None
-    if not isinstance(symptoms, dict) or symptoms.get("index_present") is not False:
+def lost_index(data: dict) -> tuple[str, str] | None:
+    """Return the index and column of a lookup that changed from an index to a sequential scan."""
+    if "earlier_plan" not in data or "incident_plan" not in data:
         return None
-
-    before = symptoms.get("baseline_plan")
-    after = symptoms.get("plan")
-    if not isinstance(before, dict) or not isinstance(after, dict):
-        return None
-    before_plan, after_plan = before.get("Plan"), after.get("Plan")
-    if not isinstance(before_plan, dict) or not isinstance(after_plan, dict):
-        return None
+    before, after = data["earlier_plan"]["plan"], data["incident_plan"]["plan"]
     if (
-        before_plan.get("Node Type") not in ("Index Scan", "Bitmap Heap Scan")
-        or after_plan.get("Node Type") != "Seq Scan"
+        before.get("Node Type") not in INDEX_SCANS
+        or after.get("Node Type") != "Seq Scan"
+        or before.get("Relation Name") != LAB_TABLE
+        or after.get("Relation Name") != LAB_TABLE
     ):
         return None
-    return {
-        "provenance": "Recorded fault-injection query plans",
-        "incident_id": incident.incident_id,
-        "baseline_scan": before_plan["Node Type"],
-        "incident_scan": after_plan["Node Type"],
-    }
+    index, condition = _find(before, "Index Name"), _find(before, "Index Cond")
+    column = re.match(rf"\(({NAME}) = ", condition or "")
+    if not column or not re.fullmatch(NAME, index or ""):
+        return None
+    return index, column[1]
 
 
-def investigate_offline(
-    incident: Incident, investigation_id: str, ledger: Ledger, *, rate_limited: bool = False,
+async def investigate_offline(
+    incident: Incident, investigation_id: str, ledger: Ledger, *, failure: str | None = None,
 ) -> InvestigationResult:
-    reason = (
-        "Groq rate limit reached. Used the offline investigation."
-        if rate_limited else "Ran the offline investigation."
-    )
-    fields = {"investigation_id": investigation_id, "incident_id": incident.incident_id}
-    missing = "Offline diagnosis requires recorded plans from a completed missing-index incident."
-    status = "inconclusive"
-    report = None
-
-    if incident.source == "fault_injection" and incident.window.end is not None:
+    """Replay recorded measurements as visible steps, then report only what they support."""
+    async def step(tool: str, data: dict) -> str | None:
+        ledger.start(tool, {})
         started = monotonic()
-        evidence_id = None
-        try:
-            plans = recorded_plans(incident)
-        except (OSError, UnicodeError) as exc:
-            status = "partial"
-            missing = "The local fault-injection records could not be read."
-            logger.info("Offline investigation %s could not read records: %s", investigation_id, type(exc).__name__)
-            plans = None
-        if plans:
-            evidence_id = f"ev-{len(ledger.evidence) + 1}"
-            ledger.evidence[evidence_id] = ToolObservation(
-                source="postgresql", target=incident.database,
-                captured_at=incident.window.end, data=plans,
-            )
+        evidence_id = ledger.add_evidence(ToolObservation(
+            source="postgresql", target=incident.database, captured_at=recorded.captured_at, data=data,
+        )) if data else None
+        latency_ms = int((monotonic() - started) * 1000)
+        await asyncio.sleep(STEP_SECONDS)
+        ledger.record(TraceEntry(
+            tool=tool, arguments={}, outcome="ok" if data else "empty",
+            latency_ms=latency_ms, evidence_id=evidence_id,
+        ))
+        return evidence_id
+
+    reason = "Offline replay of recorded measurements. No model was used."
+    if failure:
+        reason = f"{failure} Switched to an offline replay of recorded measurements."
+    recorded = await run_in_threadpool(recorded_observation, incident)
+    fields = {"investigation_id": investigation_id, "incident_id": incident.incident_id}
+    report = None
+    missing = "No recorded measurements are available for this incident."
+    if recorded is not None:
+        plans = {"recorded_earlier_plan": "earlier_plan", "recorded_incident_plan": "incident_plan"}
+        cited = [await step(tool, recorded.data.get(key, {})) for tool, key in plans.items()]
+        other = {
+            key: value for key, value in recorded.data.items()
+            if key not in (*plans.values(), "sql_placeholders")
+        }
+        await step("recorded_measurements", other)
+        missing = "The recorded measurements do not support an offline diagnosis."
+        if found := lost_index(recorded.data):
+            index, column = found
             report = InvestigationReport(
-                **fields, status="diagnosed", confidence="high",
-                root_cause_hypothesis="Removing the lookup index changed the recorded query to a sequential scan.",
-                supporting_evidence_ids=(evidence_id,),
+                **fields, status="diagnosed", confidence="medium",
+                root_cause_hypothesis=(
+                    f"The lookup on {column} used index {index} earlier but scanned the whole table during the "
+                    "incident. The index was probably missing."
+                ),
+                supporting_evidence_ids=tuple(cited),
+                alternative_explanations=("The index existed, but PostgreSQL could not or did not use it.",),
                 remediation=Remediation(
-                    action="Recreate the lookup index on the sandbox replay table.",
-                    rationale="The indexed baseline shows that PostgreSQL can use an index for this lookup.",
-                    sql="CREATE INDEX incident_rows_lookup_idx ON {{incident_table}} (lookup_key)",
+                    action=f"Recreate the index on {column}.",
+                    rationale="The earlier recorded plan shows that PostgreSQL can use this index for the lookup.",
+                    sql=f"CREATE INDEX {index} ON {{{{incident_table}}}} ({column});",
                     prerequisites=("Replay the same incident in the remediation sandbox.",),
+                    risks=("Creating the index blocks writes to the table until it finishes.",),
                     verification_steps=(
                         "Confirm the lookup uses the index and returns the same rows.",
                         "Compare query execution time before and after the change.",
                     ),
                 ),
             )
-        ledger.trace.append(TraceEntry(
-            tool="read_recorded_query_plans", arguments={},
-            outcome="ok" if evidence_id else "unavailable" if status == "partial" else "empty",
-            latency_ms=int((monotonic() - started) * 1000), evidence_id=evidence_id,
-        ))
-
+    ledger.emit("report_started", reason=reason)
     return InvestigationResult(
-        report=report if report is not None else InvestigationReport(
-            **fields, status=status, missing_evidence=(missing,),
-        ),
-        evidence=ledger.evidence, trace=tuple(ledger.trace), completion_reason=reason,
+        report=report or InvestigationReport(**fields, status="inconclusive", missing_evidence=(missing,)),
+        evidence=ledger.evidence, trace=tuple(ledger.trace), completion_reason=reason, mode="offline",
     )

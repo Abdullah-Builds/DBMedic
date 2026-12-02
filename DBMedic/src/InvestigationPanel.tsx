@@ -79,7 +79,7 @@ function downloadInvestigation(result: InvestigationResult) {
 }
 
 function InvestigationReport({ result }: { result: InvestigationResult }) {
-  const { report, evidence, trace, completion_reason } = result
+  const { report, evidence, trace, completion_reason, mode } = result
   const [citation, setCitation] = useState<string>()
   const observationRef = useRef<HTMLElement>(null)
   const observation = citation && Object.hasOwn(evidence, citation) ? evidence[citation] : undefined
@@ -101,6 +101,7 @@ function InvestigationReport({ result }: { result: InvestigationResult }) {
     <div className="result-summary" data-status={report.status}>
       <div className="result-facts">
         <p role="status" className="result-status">{`Status: ${report.status}`}</p>
+        {mode === 'offline' && <p><strong>Offline replay</strong></p>}
         {report.confidence && <p>Confidence: {report.confidence}</p>}
       </div>
       {report.root_cause_hypothesis && <p className="result-cause">{report.root_cause_hypothesis}</p>}

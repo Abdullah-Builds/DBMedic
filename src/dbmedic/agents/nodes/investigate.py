@@ -34,6 +34,8 @@ class Ledger:
         self.evidence: dict[str, ToolObservation] = {}
         self.trace: list[TraceEntry] = []
         self.seen: set[str] = set()
+        # Set when the run broke, as opposed to a model choosing to report partial findings.
+        self.failure: str | None = None
 
     def emit(self, event: str, **fields):
         if self.on_event is not None:

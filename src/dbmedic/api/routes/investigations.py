@@ -6,7 +6,7 @@ import logging
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -27,6 +27,7 @@ from ...agents.graph import (
     partial_result,
 )
 from ...agents.nodes.investigate import Ledger
+from ...agents.offline import investigate_offline
 from ...agents.recorded import recorded_observation
 from ...agents.schemas import Contract, Incident
 from ...agents.tools.client import open_tools
@@ -44,9 +45,10 @@ class Settings(BaseSettings):
 
     target_database: str
     schema_name: str = "public"
-    diagnostic_dsn: str
-    evidence_url: str
-    model: str
+    investigation_mode: Literal["groq", "auto", "offline"] = "groq"
+    diagnostic_dsn: str = ""
+    evidence_url: str = ""
+    model: str = ""
     tool_budget: int = Field(default=1, ge=1, le=12)
     deadline_seconds: float = Field(default=60, ge=1, le=120)
     tool_timeout_seconds: float = Field(default=6, gt=0, le=15)
@@ -65,6 +67,11 @@ class ProviderErrorResponse(Contract):
 def settings() -> Settings:
     try:
         config = Settings()
+        if not config.target_database.strip() or not config.schema_name.strip():
+            raise ValueError("Incomplete investigation target")
+        if config.investigation_mode == "offline":
+            return config
+
         url = urlsplit(config.evidence_url)
 
         if (
@@ -81,8 +88,6 @@ def settings() -> Settings:
         if not all(
             value.strip()
             for value in (
-                config.target_database,
-                config.schema_name,
                 config.diagnostic_dsn,
                 config.model,
             )
@@ -105,9 +110,14 @@ def settings() -> Settings:
 
 
 def chat_model(config: Annotated[Settings, Depends(settings)]):
+    if config.investigation_mode == "offline":
+        return None
+
     groq_api_key = os.getenv("GROQ_API_KEY")
 
     if not groq_api_key:
+        if config.investigation_mode == "auto":
+            return None
         raise HTTPException(
             status_code=503,
             detail="Investigation Groq API is not configured",
@@ -118,7 +128,8 @@ def chat_model(config: Annotated[Settings, Depends(settings)]):
         api_key=groq_api_key,
         base_url=GROQ_BASE_URL,
         timeout=config.deadline_seconds,
-        max_retries=2,
+        # In auto mode, long provider backoff would only delay the offline replay.
+        max_retries=1 if config.investigation_mode == "auto" else 4,
         max_tokens=1200,
     )
 
@@ -182,6 +193,31 @@ Prepared = Annotated[tuple, Depends(prepare)]
 
 
 async def execute(context, environments, config, model, ledger) -> InvestigationResult:
+    """Run live, and in auto mode finish offline if the live run breaks for any reason."""
+    if config.investigation_mode == "groq":
+        return await execute_live(context, environments, config, model, ledger)
+
+    failure = None
+    if config.investigation_mode == "auto":
+        if model is None:
+            failure = "The Groq API key is not configured."
+        else:
+            try:
+                result = await execute_live(context, environments, config, model, ledger)
+                if ledger.failure is None:
+                    return result
+                failure = ledger.failure
+            except HTTPException as exc:
+                detail = exc.detail
+                failure = detail["message"] if isinstance(detail, dict) else f"{detail}."
+            except Exception:
+                logger.exception("Live investigation failed unexpectedly")
+                failure = "The live investigation failed."
+        logger.warning("Investigation for %s fell back to offline replay: %s", context.incident.incident_id, failure)
+    return await investigate_offline(context.incident, str(uuid4()), ledger, failure=failure)
+
+
+async def execute_live(context, environments, config, model, ledger) -> InvestigationResult:
     incident = context.incident
     investigation_id = str(uuid4())
     # Hold back part of the deadline so collected evidence still gets a report.
@@ -237,7 +273,7 @@ async def execute(context, environments, config, model, ledger) -> Investigation
 async def run_investigation(
     prepared: Prepared,
     config: Annotated[Settings, Depends(settings)],
-    model: Annotated[ChatOpenAI, Depends(chat_model)],
+    model: Annotated[ChatOpenAI | None, Depends(chat_model)],
 ) -> InvestigationResult:
     return await execute(*prepared, config, model, Ledger())
 
@@ -250,7 +286,7 @@ async def run_investigation(
 async def stream_investigation(
     prepared: Prepared,
     config: Annotated[Settings, Depends(settings)],
-    model: Annotated[ChatOpenAI, Depends(chat_model)],
+    model: Annotated[ChatOpenAI | None, Depends(chat_model)],
 ) -> StreamingResponse:
     """Report each tool call as it happens. The last line is a result or an error."""
     return StreamingResponse(

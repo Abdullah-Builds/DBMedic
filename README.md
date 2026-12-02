@@ -75,19 +75,23 @@ The API reads monitoring data from `ELASTICSEARCH_URL` (default `http://localhos
 The investigation API supports three modes through `DBMEDIC_INVESTIGATION_MODE` in
 `.env`. Restart FastAPI after changing it.
 
-- `groq` (default) uses the hosted model and returns a partial result if it is
-  rate limited. Use this mode for live model benchmarks.
-- `auto` uses Groq first and switches to the offline investigation if Groq
-  responds with HTTP 429 during reasoning or report generation.
-- `offline` uses local incident records only. Set `DBMEDIC_TARGET_DATABASE` to
-  the database you are investigating. This mode needs no Groq API key or
-  diagnostic MCP connection.
+- `groq` (default) uses the hosted model and reports provider failures. Use this
+  mode for live model benchmarks.
+- `auto` runs live first. If that run breaks (rate limit, provider rejection or
+  outage, missing API key, diagnostic tools that cannot start, deadline, or an
+  unusable report), it finishes with an offline replay.
+- `offline` uses local incident records only. It needs no Groq API key or
+  diagnostic MCP connection. Set `DBMEDIC_TARGET_DATABASE` in every mode.
 
-All three use `POST /api/v1/investigations` and return the same report format.
-Offline mode can diagnose a completed missing-index demo using its recorded
-PostgreSQL query plans. It identifies itself in the completion reason and returns
-an inconclusive result when the records do not support a diagnosis. The proposed
-SQL is a candidate for sandbox verification.
+Invalid settings still return HTTP 503 in every mode. `auto` also needs the live
+diagnostic settings.
+
+The replay shows `recorded_*` steps that read measurements saved by the fault
+injector. They are not live database calls. The result has `mode: "offline"` and
+the completion reason says why the live run failed. Calls that finished before a
+failure stay in the trace. Offline replay can diagnose a missing-index demo from
+its recorded query plans. Other incidents return an inconclusive result. The
+proposed SQL is a candidate for sandbox verification.
 
 ## PostgreSQL monitoring
 
