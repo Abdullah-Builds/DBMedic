@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import type { FormEvent } from 'react'
+import { PanelFeedback, type PanelStatus } from './PanelFeedback'
+import { InvestigationPanel } from './InvestigationPanel'
+import { IncidentEvidence } from './IncidentEvidence'
+import { VerificationPanel } from './VerificationPanel'
 import { api } from './api'
 import type { Incident, LogEntry, MonitoringEvent } from './api'
+import { monitoringMessage } from './monitoringMessage'
 import { useResource } from './useResource'
 
 // ─── Utilities ────────────────────────────────────────────────────────────────
@@ -22,18 +27,7 @@ function ts(raw?: string | null) {
 }
 
 type Status = 'healthy' | 'checking' | 'check failed'
-type PanelStatus = 'loading' | 'ready' | 'failed'
 type View = 'dashboard' | 'elastic' | 'logs' | 'events' | 'incidents' | 'benchmarks'
-
-function PanelFeedback({ status, empty, children }: {
-  status: PanelStatus
-  empty: boolean
-  children: ReactNode
-}) {
-  if (status === 'failed') return <p className="empty-state" role="status">Unable to load this source.</p>
-  if (status === 'ready' && empty) return <p className="empty-state">{children}</p>
-  return null
-}
 
 // ─── Status dot ───────────────────────────────────────────────────────────────
 
@@ -62,7 +56,11 @@ function StatTile({ label, value, sub, accent }: { label: string; value?: number
 
 // ─── Log stream ───────────────────────────────────────────────────────────────
 
-function LogStream({ logs, status }: { logs: LogEntry[]; status: PanelStatus }) {
+function LogStream({ logs, status, onBrowse }: {
+  logs: LogEntry[]
+  status: PanelStatus
+  onBrowse?: (incident: Incident) => void
+}) {
   const bottomRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -76,13 +74,22 @@ function LogStream({ logs, status }: { logs: LogEntry[]; status: PanelStatus }) 
       </header>
       <div className="log-scroll" role="log" aria-live="polite" aria-label="PostgreSQL log stream">
         <PanelFeedback status={status} empty={logs.length === 0}>No log entries in the last 24 hours.</PanelFeedback>
-        {[...logs].reverse().map((row, i) => (
-          <div key={row.event.id ?? i} className={`log-row log-row--${severity(row.severity)}`}>
-            <span className="log-ts">{ts(row.timestamp)}</span>
-            <Chip level={severity(row.severity)} />
-            <span className="log-msg">{row.error_message ?? 'No message recorded'}</span>
-          </div>
-        ))}
+        {[...logs].reverse().map((row, i) => {
+          const { database, timestamp, event: { id } } = row
+          return (
+            <div key={id ?? i} className={`log-row log-row--${severity(row.severity)}`}>
+              <span className="log-ts">{ts(row.timestamp)}</span>
+              <Chip level={severity(row.severity)} />
+              <span className="log-msg">{row.error_message ?? 'No message recorded'}</span>
+              {onBrowse && database && timestamp && id && (
+                <button className="browser-btn log-evidence-btn" type="button" onClick={() => onBrowse({
+                  incident_id: id, source: 'elasticsearch', database, timestamp,
+                  normalized_incident: row.normalized_incident,
+                })}>Browse evidence</button>
+              )}
+            </div>
+          )
+        })}
         <div ref={bottomRef} />
       </div>
     </section>
@@ -91,7 +98,16 @@ function LogStream({ logs, status }: { logs: LogEntry[]; status: PanelStatus }) 
 
 // ─── Incidents feed ───────────────────────────────────────────────────────────
 
-function IncidentFeed({ incidents, status }: { incidents: Incident[]; status: PanelStatus }) {
+function incidentKey(incident: Incident) {
+  return `${incident.source}:${incident.incident_id}`
+}
+
+function IncidentFeed({ incidents, status, onSelect, selection }: {
+  incidents: Incident[]
+  status: PanelStatus
+  onSelect?: (incident: Incident) => void
+  selection?: string
+}) {
   return (
     <section className="panel incident-panel">
       <header className="panel-header">
@@ -101,7 +117,7 @@ function IncidentFeed({ incidents, status }: { incidents: Incident[]; status: Pa
       <PanelFeedback status={status} empty={incidents.length === 0}>No incidents recorded.</PanelFeedback>
       <ul className="incident-list">
         {incidents.map(inc => (
-          <li key={`${inc.source}:${inc.incident_id}`} className={`incident-row incident-row--${severity(inc.severity)}`}>
+          <li key={incidentKey(inc)} className={`incident-row incident-row--${severity(inc.severity)}`}>
             <div className="incident-header-row">
               <Chip level={severity(inc.severity)} />
               <span className="incident-ts">{ts(inc.started_at ?? inc.timestamp)}</span>
@@ -109,6 +125,12 @@ function IncidentFeed({ incidents, status }: { incidents: Incident[]; status: Pa
             <p className="incident-msg">{inc.database ?? 'Database unknown'}</p>
             {inc.source === 'elasticsearch' && inc.error_message && (
               <p className="incident-msg">{inc.error_message}</p>
+            )}
+            {onSelect && (
+              <button className="browser-btn" type="button" aria-pressed={selection === incidentKey(inc)}
+                onClick={() => onSelect(inc)}>
+                View evidence for {inc.incident_id}
+              </button>
             )}
             {inc.source && <span className="incident-source">{inc.source}</span>}
           </li>
@@ -162,7 +184,7 @@ function EventsTable({ events, status, dataset, onDataset }: {
                 <tr key={ev.id ?? i} className={`event-row event-row--${severity(ev.log?.level)}`}>
                   <td className="mono">{ts(ev['@timestamp'])}</td>
                   <td className="mono">{ev.data_stream?.dataset ?? ev.event?.dataset ?? '—'}</td>
-                  <td>{ev.message ?? (ev.postgresql ? JSON.stringify(ev.postgresql) : '—')}</td>
+                  <td>{monitoringMessage(ev) ?? '—'}</td>
                 </tr>
               ))}
             </tbody>
@@ -411,10 +433,11 @@ const REQUEST_LIMIT = 100
 const loadHealth = (signal: AbortSignal) => api.health(signal)
 const loadLogs = (signal: AbortSignal) => api.logs({ limit: REQUEST_LIMIT }, signal)
 const loadEvents = (signal: AbortSignal) => api.events({ limit: REQUEST_LIMIT }, signal)
-const loadIncidents = (signal: AbortSignal) => api.incidents({ limit: REQUEST_LIMIT }, signal)
+const loadIncidents = (signal: AbortSignal) => api.incidents({ since: new Date(Date.now() - 86400000).toISOString(), limit: REQUEST_LIMIT }, signal)
 
 export default function App() {
-  const [view, setView] = useState<View>('dashboard')
+  const [view, setView] = useState<View>('incidents')
+  const [selected, setSelected] = useState<Incident>()
   const [live, setLive] = useState(true)
   const [dataset, setDataset] = useState('')
   const [refresh, setRefresh] = useState(0)
@@ -441,6 +464,7 @@ export default function App() {
   const logRows = logs.status === 'ready' ? logs.data.events : []
   const eventRows = events.status === 'ready' ? events.data.events : []
   const incidentRows = incidents.status === 'ready' ? incidents.data.incidents : []
+  const selection = selected ? incidentKey(selected) : undefined
 
   return (
     <div className="app-shell">
@@ -478,7 +502,10 @@ export default function App() {
           {view === 'logs' && (
             <div className="full-view">
               <h1>PostgreSQL logs</h1>
-              <LogStream logs={logRows} status={logs.status} />
+              <LogStream logs={logRows} status={logs.status} onBrowse={incident => {
+                setSelected(incident)
+                setView('incidents')
+              }} />
             </div>
           )}
           {view === 'events' && (
@@ -495,7 +522,17 @@ export default function App() {
           {view === 'incidents' && (
             <div className="full-view">
               <h1>Incidents</h1>
-              <IncidentFeed incidents={incidentRows} status={incidents.status} />
+              <IncidentFeed incidents={incidentRows} status={incidents.status}
+                selection={selection} onSelect={setSelected} />
+              {incidents.status === 'ready' && incidents.data.count >= REQUEST_LIMIT && <p>Incident list limit reached.</p>}
+              {selected && (
+                <div key={selection} className="incident-evidence">
+                  <InvestigationPanel incident={selected.normalized_incident} />
+                  <IncidentEvidence incident={selected} />
+                  <VerificationPanel incidentId={selected.incident_id}
+                    supported={selected.source === 'fault_injection' && selected.scenario === 'missing-index'} />
+                </div>
+              )}
             </div>
           )}
           {view === 'benchmarks' && (

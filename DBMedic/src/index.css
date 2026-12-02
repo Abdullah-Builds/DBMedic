@@ -734,3 +734,59 @@ h2 {
   outline: 2px solid var(--signal);
   outline-offset: 2px;
 }
+
+.log-evidence-btn {
+  grid-column: 3;
+  justify-self: start;
+}
+
+.incident-evidence {
+  display: grid;
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.incident-evidence .panel {
+  padding: 1rem;
+}
+
+.incident-evidence li + li {
+  margin-top: 0.5rem;
+}
+
+.incident-row .browser-btn[aria-pressed="true"] {
+  border-color: currentColor;
+}
+
+.investigation-panel {
+  gap: 0.75rem;
+}
+
+.investigation-panel > button {
+  align-self: flex-start;
+}
+
+.investigation-panel ul,
+.investigation-panel ol {
+  padding-inline-start: 1.5rem;
+}
+
+.investigation-panel pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.verification-panel { gap: 0.75rem; }
+.verification-panel > button { align-self: flex-start; }
+.verification-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.verification-table-wrap { max-width: 100%; overflow-x: auto; }
+.verification-table { width: 100%; border-collapse: collapse; text-align: left; }
+.verification-table th,
+.verification-table td { padding: 0.5rem; border-bottom: 1px solid var(--border); }

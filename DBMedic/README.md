@@ -29,6 +29,18 @@ Start the monitoring stack as described in the [main README](../README.md#postgr
 to populate the dashboard. For a deployed build, serve `dist/` and forward
 `/api/v1` and `/health` to FastAPI on the same origin.
 
+The Incidents page lists incidents from the past 24 hours. Select **View evidence**
+to browse logs and monitoring events from the same database. Completed injections
+use their recorded start and finish. For an Elasticsearch event, open **Logs** and select **Browse evidence** on a
+row with a database and timestamp. The browser includes five minutes on either
+side, in UTC.
+
+For a missing-index fault-injection incident, the **Sandbox verification** panel
+accepts the JSON report produced by the verifier. Select the report from
+`data/sandbox/<project>/verification/` to view its outcome, before-and-after query
+measurements, performance and correctness checks, and transaction result. The
+report must belong to the selected incident.
+
 ## Checks
 
 ```sh
