@@ -65,7 +65,7 @@ it('keeps evidence scoped when switching from an injection to an Elasticsearch e
   api.health.mockResolvedValue({ status: 'healthy' })
   api.incidents.mockResolvedValue({ count: 2, incidents: [
     { source: 'fault_injection', incident_id: 'a', database: 'first', started_at: start, finished_at: end,
-      scenario: 'hidden injector scenario' },
+      scenario: 'missing-index' },
     { source: 'fault_injection', incident_id: 'c', database: 'third', started_at: start, finished_at: end },
 
   ] })
@@ -93,7 +93,7 @@ it('keeps evidence scoped when switching from an injection to an Elasticsearch e
   }
   await waitFor(() => expectEvidenceScope('first', start, end))
   expect(api.incidents).toHaveBeenCalledWith({ since: expect.any(String), limit: 100 }, expect.anything())
-  expect(screen.queryByText('hidden injector scenario')).toBeNull()
+  expect(screen.getByText('missing index')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'View evidence for c' }))
   await waitFor(() => expectEvidenceScope('third', start, end))
   await act(async () => finishOld({ events: [{ error_message: 'Old database log' }] }))

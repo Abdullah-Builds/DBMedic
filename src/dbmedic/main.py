@@ -11,9 +11,11 @@ from pathlib import Path
 from threading import Lock
 from typing import Annotated, Any, Literal
 
+import psycopg
 from elasticsearch import Elasticsearch
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.exc import ArgumentError
 
 from .agents.incidents import incident_from_record
 from .agents.schemas import Contract
@@ -189,9 +191,7 @@ def simulate_incident(body: IncidentSimulation, request: Request) -> dict[str, s
         if injector.target["host"] not in {"localhost", "127.0.0.1", "::1"}:
             raise HTTPException(status_code=403, detail="Simulation requires a local database target")
         record = injector.run(body.scenario, {"lookup_key": 42, "rows": LAB_ROWS})
-    except HTTPException:
-        raise
-    except Exception as exc:
+    except (psycopg.Error, ArgumentError, OSError, RuntimeError, ValueError) as exc:
         logger.warning("Local incident simulation failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Simulation failed") from None
     finally:
