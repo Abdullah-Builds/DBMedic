@@ -1,7 +1,6 @@
 """Capture investigations and report benchmark results."""
 
 import argparse
-import fcntl
 import json
 import re
 import subprocess
@@ -9,6 +8,7 @@ from pathlib import Path
 from time import monotonic
 
 import httpx
+import portalocker
 from pydantic import TypeAdapter, ValidationError
 
 from src.dbmedic.agents.incidents import fault_evaluation_truth, incident_from_record
@@ -173,14 +173,15 @@ def main():
     directory = args.out if args.command == "run" else args.run
     directory.mkdir(parents=True, exist_ok=True)
     try:
-        with (directory / ".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with portalocker.Lock(directory / ".lock", mode="a", fail_when_locked=True):
             if args.command == "run":
                 run(args.manifest, args.out, args.url)
             elif args.command == "report":
                 generate(args.run)
             else:
                 attach(args.run, args.episode, args.recommendation, args.artifact)
+    except portalocker.exceptions.AlreadyLocked:
+        parser.error("Another benchmark command is using this directory")
     except ValidationError as exc:
         parser.error(f"Invalid benchmark data ({exc.error_count()} validation errors)")
     except (OSError, ValueError, KeyError, TypeError) as exc:
