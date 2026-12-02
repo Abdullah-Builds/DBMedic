@@ -80,7 +80,7 @@ function LogStream({ logs, status, onBrowse }: {
           return (
             <div key={id ?? i} className={`log-row log-row--${severity(row.severity)}`}>
               <span className="log-ts">{ts(row.timestamp)}</span>
-              <Chip level={severity(row.severity)} />
+              <Chip level={severity(row.severity)} label={row.severity?.toLowerCase() ?? 'unrated'} />
               <span className="log-msg">{row.error_message ?? 'No message recorded'}</span>
               {onBrowse && database && timestamp && id && (
                 <button className="browser-btn log-evidence-btn" type="button" onClick={() => onBrowse({
@@ -196,38 +196,6 @@ function EventsTable({ events, status, dataset, onDataset }: {
   )
 }
 
-// ─── Agent pipeline sidebar section ───────────────────────────────────────────
-
-const PIPELINE = [
-  { id: 'detect', label: 'Detect incident' },
-  { id: 'evidence', label: 'Gather evidence' },
-  { id: 'investigate', label: 'Investigate root cause' },
-  { id: 'propose', label: 'Propose remediation' },
-  { id: 'sandbox', label: 'Test in sandbox' },
-  { id: 'verify', label: 'Verify fix' },
-  { id: 'deploy', label: 'Deploy to main DB' },
-]
-
-function AgentPipeline({ incidentCount }: { incidentCount: number }) {
-  // Visual-only: shows the agent's conceptual loop
-  const active = incidentCount > 0 ? 'detect' : null
-  return (
-    <div className="agent-pipeline">
-      <p className="pipeline-title">Agent loop</p>
-      <ol className="pipeline-steps" aria-label="AI agent investigation pipeline">
-        {PIPELINE.map(step => (
-          <li
-            key={step.id}
-            className={`pipeline-step ${active === step.id ? 'pipeline-step--active' : ''}`}
-          >
-            <span className="pipeline-step-label">{step.label}</span>
-          </li>
-        ))}
-      </ol>
-    </div>
-  )
-}
-
 // ─── Elasticsearch / Kibana browser window ────────────────────────────────────
 
 const ELASTIC_TABS = [
@@ -317,28 +285,25 @@ function ElasticWindow() {
   )
 }
 
-// ─── Sidebar nav ──────────────────────────────────────────────────────────────
+// ─── Top bar ─────────────────────────────────────────────────────────────────
 
-function Sidebar({ view, onView, healthStatus, incidentCount }: {
-  view: View; onView: (view: View) => void; healthStatus: Status; incidentCount: number
+const NAV: { id: View; label: string }[] = [
+  { id: 'dashboard', label: 'Dashboard' },
+  { id: 'incidents', label: 'Incidents' },
+  { id: 'logs', label: 'Logs' },
+  { id: 'events', label: 'Events' },
+  { id: 'elastic', label: 'Elasticsearch' },
+  { id: 'benchmarks', label: 'Benchmarks' },
+]
+
+function Topbar({ view, onView, incidentCount, live, onToggle, healthStatus }: {
+  view: View; onView: (view: View) => void; incidentCount: number
+  live: boolean; onToggle: () => void; healthStatus: Status
 }) {
-  const NAV: { id: View; label: string }[] = [
-    { id: 'dashboard', label: 'Dashboard' },
-    { id: 'elastic', label: 'Elasticsearch' },
-    { id: 'logs', label: 'Logs' },
-    { id: 'events', label: 'Events' },
-    { id: 'incidents', label: 'Incidents' },
-    { id: 'benchmarks', label: 'Benchmarks' },
-  ]
-
   return (
-    <aside className="sidebar" aria-label="Navigation">
-      <div className="sidebar-brand">
-        <span className="brand-mark">DB</span>
-        <span className="brand-name">Medic</span>
-      </div>
-
-      <nav>
+    <header className="topbar">
+      <span className="brand">DBMedic</span>
+      <nav aria-label="Navigation">
         <ul className="nav-list">
           {NAV.map(item => (
             <li key={item.id}>
@@ -356,35 +321,13 @@ function Sidebar({ view, onView, healthStatus, incidentCount }: {
           ))}
         </ul>
       </nav>
-
-      <div className="sidebar-footer">
-        <div className="health-row">
-          <StatusDot status={healthStatus} />
-          <span className="health-label">API + Elasticsearch {healthStatus}</span>
-        </div>
-        <AgentPipeline incidentCount={incidentCount} />
-      </div>
-    </aside>
-  )
-}
-
-// ─── Top bar ─────────────────────────────────────────────────────────────────
-
-function Topbar({ live, onToggle, healthStatus }: { live: boolean; onToggle: () => void; healthStatus: Status }) {
-  return (
-    <header className="topbar" role="banner">
-      <span className="topbar-title">
+      <div className="topbar-status">
         <StatusDot status={healthStatus} />
-        DBMedic
-        <span className="topbar-sub">PostgreSQL self-healing</span>
-      </span>
-      <button
-        className={`live-toggle ${live ? 'live-toggle--on' : ''}`}
-        onClick={onToggle}
-        aria-pressed={live}
-      >
-        {live ? 'Live' : 'Paused'}
-      </button>
+        <span>API + Elasticsearch {healthStatus}</span>
+        <button className="browser-btn" onClick={onToggle} aria-pressed={live}>
+          {live ? 'Live' : 'Paused'}
+        </button>
+      </div>
     </header>
   )
 }
@@ -519,14 +462,9 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <Topbar live={live} onToggle={() => setLive(l => !l)} healthStatus={healthStatus} />
+      <Topbar view={view} onView={setView} incidentCount={incidentRows.length}
+        live={live} onToggle={() => setLive(l => !l)} healthStatus={healthStatus} />
       <div className="app-body">
-        <Sidebar
-          view={view}
-          onView={setView}
-          healthStatus={healthStatus}
-          incidentCount={incidentRows.length}
-        />
         <main className="main-content" id="main" tabIndex={-1}>
           {healthStatus === 'check failed' && (
             <section className="connection-error" role="alert">
