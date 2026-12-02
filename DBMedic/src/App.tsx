@@ -39,8 +39,8 @@ function StatusDot({ status }: { status: Status }) {
 
 // ─── Severity chip ─────────────────────────────────────────────────────────────
 
-function Chip({ level }: { level: ReturnType<typeof severity> }) {
-  return <span className={`chip chip-${level}`}>{level}</span>
+function Chip({ level, label = level }: { level: ReturnType<typeof severity>; label?: string }) {
+  return <span className={`chip chip-${level}`}>{label}</span>
 }
 
 // ─── Stat tile ────────────────────────────────────────────────────────────────
@@ -112,7 +112,7 @@ function IncidentFeed({ incidents, status, onSelect, selection }: {
   return (
     <section className="panel incident-panel">
       <header className="panel-header">
-        <h2>Incidents</h2>
+        <h2>{onSelect ? 'Recent incidents' : 'Incidents'}</h2>
         {status === 'loading' && <span className="loading-pill">fetching</span>}
       </header>
       <PanelFeedback status={status} empty={incidents.length === 0}>No incidents recorded.</PanelFeedback>
@@ -120,20 +120,22 @@ function IncidentFeed({ incidents, status, onSelect, selection }: {
         {incidents.map(inc => (
           <li key={incidentKey(inc)} className={`incident-row incident-row--${severity(inc.severity)}`}>
             <div className="incident-header-row">
-              <Chip level={severity(inc.severity)} />
+              <Chip level={severity(inc.severity)} label={inc.severity ? undefined : 'Unrated'} />
               <span className="incident-ts">{ts(inc.started_at ?? inc.timestamp)}</span>
             </div>
+            {inc.scenario && <p className="incident-scenario">{inc.scenario.replaceAll('-', ' ')}</p>}
             <p className="incident-msg">{inc.database ?? 'Database unknown'}</p>
             {inc.source === 'elasticsearch' && inc.error_message && (
               <p className="incident-msg">{inc.error_message}</p>
             )}
             {onSelect && (
-              <button className="browser-btn" type="button" aria-pressed={selection === incidentKey(inc)}
+              <button className="browser-btn" type="button" aria-label={`View evidence for ${inc.incident_id}`}
+                aria-pressed={selection === incidentKey(inc)}
                 onClick={() => onSelect(inc)}>
-                View evidence for {inc.incident_id}
+                View evidence
               </button>
             )}
-            {inc.source && <span className="incident-source">{inc.source}</span>}
+            {inc.source && <span className="incident-source">{inc.source === 'fault_injection' ? 'Fault injection' : 'Elasticsearch'}</span>}
           </li>
         ))}
       </ul>
@@ -439,6 +441,8 @@ const loadIncidents = (signal: AbortSignal) => api.incidents({ since: new Date(D
 export default function App() {
   const [view, setView] = useState<View>('incidents')
   const [selected, setSelected] = useState<Incident>()
+  const incidentDetails = useRef<HTMLElement>(null)
+  const revealSelection = useRef(false)
   const [live, setLive] = useState(true)
   const [dataset, setDataset] = useState('')
   const [refresh, setRefresh] = useState(0)
@@ -466,6 +470,28 @@ export default function App() {
   const eventRows = events.status === 'ready' ? events.data.events : []
   const incidentRows = incidents.status === 'ready' ? incidents.data.incidents : []
   const selection = selected ? incidentKey(selected) : undefined
+
+  const focusIncidentDetails = useCallback(() => {
+    const details = incidentDetails.current
+    details?.focus({ preventScroll: true })
+    details?.scrollIntoView?.({ block: 'start' })
+  }, [])
+
+  useEffect(() => {
+    if (!revealSelection.current || !incidentDetails.current) return
+    revealSelection.current = false
+    focusIncidentDetails()
+  }, [selected, view, focusIncidentDetails])
+
+  function showIncident(incident: Incident) {
+    if (view === 'incidents' && selection === incidentKey(incident)) {
+      focusIncidentDetails()
+      return
+    }
+    revealSelection.current = true
+    setSelected(incident)
+    setView('incidents')
+  }
 
   return (
     <div className="app-shell">
@@ -503,10 +529,7 @@ export default function App() {
           {view === 'logs' && (
             <div className="full-view">
               <h1>PostgreSQL logs</h1>
-              <LogStream logs={logRows} status={logs.status} onBrowse={incident => {
-                setSelected(incident)
-                setView('incidents')
-              }} />
+              <LogStream logs={logRows} status={logs.status} onBrowse={showIncident} />
             </div>
           )}
           {view === 'events' && (
@@ -524,15 +547,16 @@ export default function App() {
             <div className="full-view">
               <h1>Incidents</h1>
               <IncidentFeed incidents={incidentRows} status={incidents.status}
-                selection={selection} onSelect={setSelected} />
+                selection={selection} onSelect={showIncident} />
               {incidents.status === 'ready' && incidents.data.count >= REQUEST_LIMIT && <p>Incident list limit reached.</p>}
               {selected && (
-                <div key={selection} className="incident-evidence">
+                <section key={selection} ref={incidentDetails} className="incident-evidence incident-details"
+                  tabIndex={-1} aria-label="Selected incident details">
                   <InvestigationPanel incident={selected.normalized_incident} />
                   <IncidentEvidence incident={selected} />
                   <VerificationPanel incidentId={selected.incident_id}
                     supported={selected.source === 'fault_injection' && selected.scenario === 'missing-index'} />
-                </div>
+                </section>
               )}
             </div>
           )}

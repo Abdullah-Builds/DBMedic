@@ -485,6 +485,8 @@ h2 {
 }
 
 .incident-ts     { font-family: var(--font-mono); font-size: var(--sz-xs); color: var(--muted); }
+.incident-scenario { font-size: var(--sz-sm); font-weight: 600; }
+.incident-scenario::first-letter { text-transform: uppercase; }
 .incident-msg    { font-size: var(--sz-sm); color: var(--text); }
 .incident-source { font-family: var(--font-mono); font-size: var(--sz-xs); color: var(--muted); }
 
@@ -700,10 +702,14 @@ h2 {
 }
 
 .full-view .log-panel,
-.full-view .incident-panel,
 .full-view .events-panel {
   max-height: none;
   flex: 1;
+}
+
+.full-view .incident-panel {
+  flex: 0 0 auto;
+  min-height: 0;
 }
 
 .benchmark-view {
@@ -841,12 +847,20 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+.incident-details {
+  scroll-margin-top: var(--gap);
+}
+
 .incident-evidence .panel {
   padding: 1rem;
 }
 
 .incident-evidence li + li {
   margin-top: 0.5rem;
+}
+
+.incident-row .browser-btn {
+  align-self: flex-start;
 }
 
 .incident-row .browser-btn[aria-pressed="true"] {
