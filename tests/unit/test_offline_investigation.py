@@ -5,8 +5,14 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
+from langchain_openai import ChatOpenAI
 from openai import APIConnectionError, APIStatusError
 
+from src.dbmedic.agents.context import DatabaseTarget, build_context
+from src.dbmedic.agents.graph import ModelDiagnosis, investigate
+from src.dbmedic.agents.nodes.investigate import Ledger
+from src.dbmedic.agents.schemas import Incident
 from src.dbmedic.api.routes import investigations as routes
 from src.dbmedic.main import app
 from src.dbmedic.verification.validator import APPROVED_SQL
@@ -50,7 +56,7 @@ class Tools:
 
 @pytest.fixture
 def stream(tmp_path, monkeypatch):
-    def run(mode, model=None, symptoms=None, tools_start=True, deadline=60):
+    def run(mode, model=None, symptoms=None, tools_start=True, deadline=60, gemini=None, openrouter=None):
         record = {
             "incident_id": "lab-9", "scenario": "missing-index", "status": "completed",
             "target": {"database": "dbmedic_test"}, "started_at": START, "finished_at": END,
@@ -73,7 +79,15 @@ def stream(tmp_path, monkeypatch):
         monkeypatch.setattr("src.dbmedic.agents.offline.STEP_SECONDS", 0)
         monkeypatch.setattr(routes, "open_tools", open_tools)
         monkeypatch.setitem(app.dependency_overrides, routes.settings, lambda: config)
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+        if openrouter is not None:
+            monkeypatch.setenv("OPENROUTER_API_KEY", "fixture")
+            monkeypatch.setattr(routes, "ChatOpenAI", lambda **kwargs: openrouter)
         monkeypatch.setitem(app.dependency_overrides, routes.chat_model, lambda: model)
+        if gemini is not None:
+            monkeypatch.setenv("GEMINI_API_KEY", "fixture")
+            monkeypatch.setattr(routes, "ChatGoogleGenerativeAI", lambda **kwargs: gemini)
         with TestClient(app) as client:
             response = client.post("/api/v1/investigations/stream", json={"incident": INCIDENT})
         assert "rivate" not in response.text
@@ -122,3 +136,88 @@ def test_unsupported_measurements_stay_inconclusive(stream, symptoms):
     report = stream("offline", symptoms=symptoms)[-1]["result"]["report"]
     assert report["status"] == "inconclusive"
     assert report["remediation"] is None
+
+
+class WorkingModel(BrokenModel):
+    def __init__(self):
+        super().__init__(None)
+
+    async def ainvoke(self, messages):
+        return AIMessage(content="DONE")
+
+    def with_structured_output(self, *args, **kwargs):
+        class Report:
+            async def ainvoke(self, messages):
+                return ModelDiagnosis(status="inconclusive", missing_evidence=("More samples",))
+        return Report()
+
+
+@pytest.mark.parametrize("groq,deadline", [
+    (BrokenModel(status_error(429)), 60), (BrokenModel(status_error(400)), 60), (BrokenModel(None), 4), (None, 60),
+], ids=["rate-limit", "rejected", "slow", "no-groq-key"])
+def test_auto_mode_tries_gemini_before_replaying(stream, groq, deadline):
+    result = stream("auto", groq, gemini=WorkingModel(), deadline=deadline)[-1]["result"]
+    assert result["mode"] == "live"
+    assert ("Switched to Gemini." in result["completion_reason"]) is (groq is not None)
+
+
+def test_replay_names_each_provider_failure(stream):
+    error = RuntimeError("Private provider text")
+    error.__cause__ = type("GoogleError", (Exception,), {"code": 403})()
+    result = stream("auto", BrokenModel(status_error(429)), gemini=BrokenModel(error))[-1]["result"]
+    assert result["mode"] == "offline"
+    assert "Groq rate limit reached. Gemini request failed with HTTP 403." in result["completion_reason"]
+
+
+def test_groq_mode_never_uses_gemini(stream):
+    events = stream("groq", BrokenModel(status_error(400)), gemini=WorkingModel())
+    assert events[-1]["status"] == 502
+
+
+def test_openrouter_runs_after_groq_and_gemini_fail(stream):
+    result = stream(
+        "auto", BrokenModel(status_error(429)), gemini=BrokenModel(status_error(503)), openrouter=WorkingModel(),
+    )[-1]["result"]
+    assert result["mode"] == "live"
+    assert result["completion_reason"].startswith(
+        "Groq rate limit reached. Gemini request failed with HTTP 503. Switched to OpenRouter."
+    )
+
+
+def test_openrouter_rejection_is_named_before_replaying(stream):
+    result = stream("auto", None, openrouter=BrokenModel(status_error(400)))[-1]["result"]
+    assert result["mode"] == "offline"
+    assert result["completion_reason"].startswith("OpenRouter could not generate a valid tool call.")
+
+
+def test_openrouter_request_format():
+    requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        content = json.dumps({
+            "status": "inconclusive", "root_cause_hypothesis": None, "confidence": None,
+            "supporting_evidence_ids": [], "alternative_explanations": [],
+            "missing_evidence": ["More samples"], "remediation": None,
+        }) if "response_format" in body else "DONE"
+        return httpx.Response(200, json={
+            "id": "fixture", "object": "chat.completion", "created": 0, "model": "fixture",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}],
+        })
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            model = ChatOpenAI(
+                model="fixture", api_key="fixture", max_tokens=8192, http_async_client=client,
+                base_url="https://openrouter.invalid/api/v1",
+            )
+            incident = Incident.model_validate(INCIDENT)
+            context = build_context(incident, targets={incident.database: DatabaseTarget(schema_name="public")})
+            return await investigate(context, model, Tools(), Ledger(), provider="OpenRouter")
+
+    result = asyncio.run(run())
+    assert result.report.missing_evidence == ("More samples",)
+    assert "parallel_tool_calls" not in requests[0]
+    assert requests[1]["response_format"]["json_schema"]["strict"] is True
+    assert requests[1]["max_completion_tokens"] == 8192

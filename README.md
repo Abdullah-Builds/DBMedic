@@ -77,11 +77,24 @@ The investigation API supports three modes through `DBMEDIC_INVESTIGATION_MODE` 
 
 - `groq` (default) uses the hosted model and reports provider failures. Use this
   mode for live model benchmarks.
-- `auto` runs live first. If that run breaks (rate limit, provider rejection or
+- `auto` tries Groq, then Gemini if `GEMINI_API_KEY` is set, then OpenRouter if
+  `OPENROUTER_API_KEY` is set. They share `DBMEDIC_DEADLINE_SECONDS`. If a live run breaks (rate limit, provider rejection or
   outage, missing API key, diagnostic tools that cannot start, deadline, or an
-  unusable report), it finishes with an offline replay.
+  unusable report), it moves to the next provider and finally to an offline replay.
+  `scripts/start-dev.sh` uses this mode when none is set.
 - `offline` uses local incident records only. It needs no Groq API key or
   diagnostic MCP connection. Set `DBMEDIC_TARGET_DATABASE` in every mode.
+
+Gemini defaults to `gemini-3.8-flash`, which has a free tier in Google AI Studio.
+Use a key from a project without billing to stay on it. Google may use free-tier
+content to improve its products, and investigations send incident details and
+diagnostic results, so use it only with demo data.
+
+OpenRouter defaults to `nvidia/nemotron-3.5-super-vl:free`. Free models there are
+limited to 20 requests a minute and 50 a day without purchased credits, and their
+hosts may store or train on prompts. Free models change often, so set
+`DBMEDIC_OPENROUTER_MODEL` to one that supports tools and structured outputs if
+the default is withdrawn.
 
 Invalid settings still return HTTP 503 in every mode. `auto` also needs the live
 diagnostic settings.
