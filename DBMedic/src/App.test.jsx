@@ -16,6 +16,7 @@ vi.mock('./api', () => ({
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  vi.unstubAllGlobals()
 })
 
 beforeEach(() => {
@@ -105,4 +106,64 @@ it('keeps evidence scoped when switching from an injection to an Elasticsearch e
   expect(screen.getByText(start, { selector: 'time' })).toBeTruthy()
   expect(screen.getByText('Result limit reached (100).')).toBeTruthy()
   expectEvidenceScope('second', '2026-01-01T09:55:00.000Z', '2026-01-01T10:05:00.000Z')
+})
+
+it('submits only the normalized incident from either entry point and ignores late results', async () => {
+  const start = '2026-01-01T10:00:00.000Z'
+  const finish = '2026-01-01T10:01:00.000Z'
+  const injection = {
+    incident_id: 'injection', source: 'fault_injection', database: 'postgres',
+    window: { start, end: finish },
+    evidence: [{ source: 'fault_injection', source_id: 'injection' }],
+  }
+  const log = {
+    incident_id: 'log', source: 'elasticsearch', database: 'postgres',
+    window: { start, end: start },
+    evidence: [{ source: 'elasticsearch', source_id: 'log' }],
+  }
+  api.health.mockResolvedValue({ status: 'healthy' })
+  api.incidents.mockResolvedValue({ count: 1, incidents: [{
+    ...injection, started_at: start, finished_at: finish, normalized_incident: injection,
+    scenario: 'hidden', details: { parameters: {}, symptoms: {} },
+  }] })
+  api.logs.mockResolvedValue({ events: [{
+    event: { id: 'log' }, timestamp: start, database: 'postgres', normalized_incident: log,
+  }] })
+  api.events.mockResolvedValue({ events: [] })
+
+  let finishFirst
+  const result = (incidentId, hypothesis) => Response.json({
+    report: {
+      status: 'partial', incident_id: incidentId, root_cause_hypothesis: hypothesis,
+      supporting_evidence_ids: [], alternative_explanations: [], missing_evidence: ['Query plan'],
+    },
+    evidence: {}, trace: [], completion_reason: 'Tool budget reached.',
+    raw_model_response: { secret: 'raw response should stay hidden' },
+  })
+  const fetchMock = vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve }))
+    .mockImplementationOnce(async () => result('log', 'Log hypothesis'))
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: 'View evidence for injection' }))
+  const investigate = screen.getByRole('button', { name: 'Investigate' })
+  fireEvent.click(investigate)
+  fireEvent.click(investigate)
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ incident: injection })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Logs' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Browse evidence' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Investigate' }))
+  expect(await screen.findByText('Log hypothesis')).toBeTruthy()
+  expect(screen.getByText('Query plan')).toBeTruthy()
+  expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/investigations')
+  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+    incident: { ...log, window: { start: '2026-01-01T09:55:00.000Z', end: '2026-01-01T10:05:00.000Z' } },
+  })
+  expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+  await act(async () => finishFirst(result('injection', 'Old hypothesis')))
+  expect(screen.queryByText('Old hypothesis')).toBeNull()
+  expect(screen.queryByText('raw response should stay hidden')).toBeNull()
 })

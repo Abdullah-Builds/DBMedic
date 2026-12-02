@@ -89,6 +89,13 @@ def test_incidents_only_returns_completed_fault_records(tmp_path, monkeypatch):
     assert body["incidents"][0]["source"] == "fault_injection"
     assert body["incidents"][0]["scenario"] == "lock-contention"
     assert body["incidents"][0]["database"] == "postgres"
+    normalized = body["incidents"][0]["normalized_incident"]
+    assert normalized["database"] == "postgres"
+    assert datetime.fromisoformat(normalized["window"]["start"]) == datetime.fromisoformat(records[0]["started_at"])
+    assert datetime.fromisoformat(normalized["window"]["end"]) == datetime.fromisoformat(records[0]["finished_at"])
+    assert normalized["evidence"] == [{"source": "fault_injection", "source_id": "fault-123"}]
+    assert normalized["symptoms"] == []
+    assert {"scenario", "parameters", "details"}.isdisjoint(normalized)
 
 
 def test_postgresql_logs_query_elasticsearch():
@@ -98,6 +105,20 @@ def test_postgresql_logs_query_elasticsearch():
         with TestClient(app) as client:
             response = client.get("/api/v1/postgresql/logs?level=error")
         assert response.status_code == 200
-        assert response.json()["events"][0]["database"] == "postgres"
+        row = response.json()["events"][0]
+        assert row["database"] == "postgres"
+        normalized = row["normalized_incident"]
+        assert normalized["window"] == {"start": row["timestamp"], "end": row["timestamp"]}
+        assert normalized["evidence"] == [{"source": "elasticsearch", "source_id": "log-1"}]
     finally:
         app.dependency_overrides.clear()
+
+
+def test_logs_keep_rows_that_cannot_be_normalized(monkeypatch):
+    monkeypatch.setattr("src.dbmedic.main.search_events", lambda *args, **kwargs: [
+        {"id": "untimed", "message": "timestamp absent"},
+    ])
+    with TestClient(app) as client:
+        response = client.get("/api/v1/postgresql/logs")
+    assert response.status_code == 200
+    assert response.json()["events"][0]["normalized_incident"] is None

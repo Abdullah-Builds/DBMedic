@@ -757,3 +757,21 @@ h2 {
 .incident-row .browser-btn[aria-pressed="true"] {
   border-color: currentColor;
 }
+
+.investigation-panel {
+  gap: 0.75rem;
+}
+
+.investigation-panel > button {
+  align-self: flex-start;
+}
+
+.investigation-panel ul,
+.investigation-panel ol {
+  padding-inline-start: 1.5rem;
+}
+
+.investigation-panel pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

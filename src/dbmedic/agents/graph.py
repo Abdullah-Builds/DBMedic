@@ -183,8 +183,8 @@ async def investigate(context: InvestigationContext, model, tools, ledger, *,
                 fields,
             )
         elif isinstance(exc, ValueError):
-            reason = str(exc)
-            logger.warning("Investigation %s ended with ValueError: %s", investigation_id, reason)
+            reason = "The investigation could not produce a valid evidence-backed report."
+            logger.warning("Investigation %s ended with ValueError", investigation_id)
         elif getattr(exc, "status_code", None) == 429 or "RateLimit" in type(exc).__name__:
             response = getattr(exc, "response", None)
             retry_after = response.headers.get("retry-after") if response is not None else None
