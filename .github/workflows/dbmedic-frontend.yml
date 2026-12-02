@@ -25,6 +25,7 @@ jobs:
           cache: npm
           cache-dependency-path: DBMedic/package-lock.json
       - run: npm ci
+      - run: npm run lint
       - run: npm run typecheck
       - run: npm test -- --run
       - run: npm run build

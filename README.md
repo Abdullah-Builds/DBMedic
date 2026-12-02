@@ -30,6 +30,18 @@ AI-Powered Autonomous PostgreSQL Self-Healing Platform.
 
 ## Setup
 
+On Linux or WSL, start PostgreSQL, ELK, FastAPI, and the frontend together
+from the repository root:
+
+```bash
+bash scripts/start-dev.sh
+```
+
+Add `--sandbox` to start the remediation database after setting its passwords
+in `.env`, or `--install` to refresh dependencies after switching branches.
+Open the UI at http://localhost:3000. Ctrl+C stops the backend and frontend
+and leaves the Docker services running. The manual setup below is also available.
+
 Create a virtual environment:
 
     python -m venv .venv
@@ -40,7 +52,10 @@ Activate it and install dependencies:
 
 Run the API:
 
-    uvicorn src.dbmedic.main:app --reload
+    uvicorn src.dbmedic.main:app --host 127.0.0.1 --port 8000
+
+On Windows, run Uvicorn without `--reload`. Its reload process uses an event
+loop that cannot start the MCP subprocesses used by investigations.
 
 API documentation:
 
@@ -50,8 +65,10 @@ The API reads monitoring data from `ELASTICSEARCH_URL` (default `http://localhos
 
 - `GET /api/v1/postgresql/logs?level=error&limit=100` returns normalized PostgreSQL log evidence.
 - `GET /api/v1/monitoring/events?dataset=postgresql.activity` returns monitoring events.
-- `GET /api/v1/incidents` combines Elasticsearch error events with fault-injection records from `data/fault_injections/incidents.jsonl`.
-- All three endpoints accept an ISO-8601 `since` timestamp. Limits range from 1 to 500.
+- `GET /api/v1/incidents` returns completed fault-injection records from `data/fault_injections/incidents.jsonl`.
+- `POST /api/v1/investigations` returns one complete report. `POST /api/v1/investigations/stream` runs the same investigation and sends newline-delimited JSON: `tool_started`, `tool_finished` and `report_started` events, then one `result` or `error`. Blank lines are heartbeats. Closing the connection cancels the run.
+- Investigations of fault-injection incidents include the measurements recorded during the run as evidence, without scenario labels.
+- The three GET endpoints accept an ISO-8601 `since` timestamp. Limits range from 1 to 500.
 
 ## PostgreSQL monitoring
 
@@ -69,7 +86,12 @@ This Compose ELK setup disables Elasticsearch authentication for local developme
 
 ## PostgreSQL fault injection
 
-Run faults independently against `MAIN_DATABASE_URL` or the PostgreSQL variables in `.env`. Every command requires `--confirm-main-db`. Schema-based faults use a temporary `dbmedic_fault_*` schema. The missing-index scenario records the same lookup plan before and after dropping its index, then rolls back the schema. The lock scenario drops its schema after both transactions finish.
+With the local startup script running, open **Incidents** and click
+**Simulate missing-index incident** to run the demo from the browser.
+The simulation uses the configured local PostgreSQL connection and refreshes
+the incident list when it finishes.
+
+Run faults independently against the PostgreSQL variables in `.env`. If you set the optional `MAIN_DATABASE_URL`, keep its credentials aligned with `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, and `POSTGRES_PORT`. Every command requires `--confirm-main-db`. Schema-based faults use a temporary `dbmedic_fault_*` schema. The missing-index scenario records the same lookup plan before and after dropping its index, then rolls back the schema. The lock scenario drops its schema after both transactions finish.
 
     python -m src.dbmedic.fault_injection.injector missing-index --confirm-main-db
     python -m src.dbmedic.fault_injection.injector lock-contention --duration-seconds 3 --confirm-main-db
