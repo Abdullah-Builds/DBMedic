@@ -30,6 +30,7 @@ export type Incident = {
   normalized_incident?: PublicIncident | null
   incident_id: string
   source: 'fault_injection' | 'elasticsearch'
+  scenario?: string
   database: string | null
   finished_at?: string
   started_at?: string

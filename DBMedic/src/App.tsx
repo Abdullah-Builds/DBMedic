@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { PanelFeedback, type PanelStatus } from './PanelFeedback'
 import { InvestigationPanel } from './InvestigationPanel'
 import { IncidentEvidence } from './IncidentEvidence'
+import { VerificationPanel } from './VerificationPanel'
 import { api } from './api'
 import type { Incident, LogEntry, MonitoringEvent } from './api'
 import { monitoringMessage } from './monitoringMessage'
@@ -528,6 +529,8 @@ export default function App() {
                 <div key={selection} className="incident-evidence">
                   <InvestigationPanel incident={selected.normalized_incident} />
                   <IncidentEvidence incident={selected} />
+                  <VerificationPanel incidentId={selected.incident_id}
+                    supported={selected.source === 'fault_injection' && selected.scenario === 'missing-index'} />
                 </div>
               )}
             </div>
