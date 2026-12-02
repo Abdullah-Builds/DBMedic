@@ -135,9 +135,53 @@ plan before and after creating the proposed index using the sandbox
 experiment login. Connection saturation requires compatible sandbox
 capacity and reserves at least one client slot for remediation.
 
-## Controlled remediation deployment
+### Investigation benchmark
 
-Use the deployment controller to review a signed sandbox result, authorize
-an index change, and monitor its effect on PostgreSQL. The operator guide
-covers configuration, approvals, recovery evidence, and rollback.
-See [the operator guide](docs/deployment/operator.md).
+Export completed fault records from `GET /api/v1/incidents` into individual JSON
+files. Create a manifest with paths relative to that file.
+
+```json
+{
+  "model": "your-configured-model",
+  "tool_budget": 8,
+  "cases": [{"record": "case.json", "repeats": 2}]
+}
+```
+
+Use the model and budget configured on the investigation API. The benchmark
+records these as experiment metadata. For offline scoring, add
+`"replay_result": "saved-investigation-response.json"` to a case. A saved
+investigation counts as one episode. Replay has no measured investigation time.
+
+```bash
+python -m evaluation.benchmark run --manifest experiment.json --out evaluation/reports/demo
+python -m evaluation.benchmark report --run evaluation/reports/demo
+```
+
+The runner freezes cases and keeps injector labels in a separate local
+`truth.json`. Use the same manifest, output directory, and API URL to resume
+missing episodes. The run keeps its original copies of the referenced files.
+Use a fresh directory when changing experiment inputs.
+Keep the API and benchmark settings consistent across resumed runs. Run against
+a disposable experiment environment. Live capture calls the investigation API
+using the exported observation window. For transient symptoms, arrange evidence
+collection while they are observable or use an archived investigation response.
+The reports show live and replay totals separately. The rules flag selected
+support and safety indicators for review. A result without flags represents
+only what those rules could check.
+
+For a missing-index episode, save its `result.report` as a separate JSON file,
+use that exact file as the recommendation for the sandbox verifier, and attach
+the resulting verification artifact.
+
+```bash
+python -m evaluation.benchmark attach-verification --run evaluation/reports/demo \
+  --episode episode-00001 --recommendation recommendation.json --artifact verification.json
+python -m evaluation.benchmark report --run evaluation/reports/demo
+```
+
+The sandbox verifier's current artifact identifies the incident but lacks a
+recommendation digest. The import records the operator's association between
+the submitted file and the verifier output, and prevents a verification ID from
+being reused across episodes. The report includes the recorded performance and
+correctness checks alongside coverage and success counts.
