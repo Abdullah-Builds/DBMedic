@@ -14,6 +14,19 @@ function TextList({ title, items }: { title: string; items: string[] }) {
   </>
 }
 
+function downloadInvestigation(result: InvestigationResult) {
+  const payload = new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(payload)
+  const link = document.createElement('a')
+  const incidentId = result.report.incident_id.replace(/[^a-z0-9_-]/gi, '-')
+  link.href = url
+  link.download = `dbmedic-investigation-${incidentId}.json`
+  document.body.append(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
 function InvestigationReport({ result }: { result: InvestigationResult }) {
   const { report, evidence, trace, completion_reason } = result
   const [citation, setCitation] = useState<string>()
@@ -59,6 +72,9 @@ function InvestigationReport({ result }: { result: InvestigationResult }) {
     </article>}
     {report.remediation && <>
       <h4>Recommended remediation</h4>
+      <button type="button" className="browser-btn" onClick={() => downloadInvestigation(result)}>
+        Download investigation JSON
+      </button>
       <p>{report.remediation.action}</p>
       <p>{report.remediation.rationale}</p>
       {report.remediation.sql && <pre>{report.remediation.sql}</pre>}

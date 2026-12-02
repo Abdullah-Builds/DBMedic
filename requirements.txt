@@ -18,3 +18,4 @@ httpx
 mcp>=1.26,<2
 pydantic-settings>=2.5.2,<3
 cryptography>=42
+portalocker>=2.8,<4

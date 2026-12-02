@@ -55,6 +55,22 @@ def test_health_reports_elasticsearch_availability(monkeypatch, ping_result, sta
     fake.ping.assert_called_once_with()
 
 
+def test_investigation_preflight_allows_browser_post():
+    with TestClient(app) as client:
+        response = client.options(
+            "/api/v1/investigations",
+            headers={
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+    assert "POST" in response.headers["access-control-allow-methods"]
+
+
 def test_incidents_only_returns_completed_fault_records(tmp_path, monkeypatch):
     record_path = tmp_path / "incidents.jsonl"
     records = [

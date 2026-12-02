@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { InvestigationPanel } from './InvestigationPanel'
 
@@ -33,8 +33,13 @@ it('reports provider rejection safely and retries only on request', async () => 
 })
 
 it('opens supporting observations and explains a diagnosed result', async () => {
+  const createObjectURL = vi.fn(() => 'blob:investigation')
+  const revokeObjectURL = vi.fn()
+  const downloadClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  vi.stubGlobal('URL', { createObjectURL, revokeObjectURL })
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
     report: {
+      investigation_id: 'investigation-1', incident_id: 'incident',
       status: 'diagnosed', root_cause_hypothesis: 'Blocking transaction', confidence: 'high',
       supporting_evidence_ids: ['obs-1', 'absent'],
       alternative_explanations: [], missing_evidence: [],
@@ -66,4 +71,8 @@ it('opens supporting observations and explains a diagnosed result', async () => 
   expect(screen.getByText('Review the transaction')).toBeTruthy()
   expect(screen.getByText('Retry conflicts')).toBeTruthy()
   expect(screen.getByText('Check lock wait time')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Download investigation JSON' }))
+  expect(createObjectURL).toHaveBeenCalledOnce()
+  expect(downloadClick).toHaveBeenCalledOnce()
+  await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:investigation'))
 })

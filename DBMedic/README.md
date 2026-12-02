@@ -9,8 +9,16 @@ from the repository root:
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-uvicorn src.dbmedic.main:app --reload --host 127.0.0.1 --port 8000
+uvicorn src.dbmedic.main:app --host 127.0.0.1 --port 8000
 ```
+
+On Windows PowerShell, run the API from the repository root with:
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn src.dbmedic.main:app --host 127.0.0.1 --port 8000
+```
+
+Leave out `--reload` so Uvicorn can start the MCP subprocesses required by investigations.
 
 In a second terminal, start from the repository root:
 

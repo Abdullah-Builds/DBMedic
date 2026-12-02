@@ -40,7 +40,10 @@ Activate it and install dependencies:
 
 Run the API:
 
-    uvicorn src.dbmedic.main:app --reload
+    uvicorn src.dbmedic.main:app --host 127.0.0.1 --port 8000
+
+On Windows, run Uvicorn without `--reload`. Its reload process uses an event
+loop that cannot start the MCP subprocesses used by investigations.
 
 API documentation:
 
@@ -69,7 +72,7 @@ This Compose ELK setup disables Elasticsearch authentication for local developme
 
 ## PostgreSQL fault injection
 
-Run faults independently against `MAIN_DATABASE_URL` or the PostgreSQL variables in `.env`. Every command requires `--confirm-main-db`. Schema-based faults use a temporary `dbmedic_fault_*` schema. The missing-index scenario records the same lookup plan before and after dropping its index, then rolls back the schema. The lock scenario drops its schema after both transactions finish.
+Run faults independently against the PostgreSQL variables in `.env`. If you set the optional `MAIN_DATABASE_URL`, keep its credentials aligned with `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, and `POSTGRES_PORT`. Every command requires `--confirm-main-db`. Schema-based faults use a temporary `dbmedic_fault_*` schema. The missing-index scenario records the same lookup plan before and after dropping its index, then rolls back the schema. The lock scenario drops its schema after both transactions finish.
 
     python -m src.dbmedic.fault_injection.injector missing-index --confirm-main-db
     python -m src.dbmedic.fault_injection.injector lock-contention --duration-seconds 3 --confirm-main-db
