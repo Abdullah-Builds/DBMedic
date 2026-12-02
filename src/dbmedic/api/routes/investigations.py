@@ -1,16 +1,18 @@
 """Accept a normalized incident and return one bounded investigation."""
 
 import asyncio
+import json
 import logging
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from langchain_openai import ChatOpenAI
 from pydantic import Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -19,14 +21,13 @@ from starlette.concurrency import run_in_threadpool
 from ...agents.context import Baseline, DatabaseTarget, WorkloadContext, build_context
 from ...agents.graph import (
     InvestigationResult,
-    ProviderRateLimit,
     ProviderRejection,
     ProviderRejectionDetail,
     investigate,
     partial_result,
 )
 from ...agents.nodes.investigate import Ledger
-from ...agents.offline import investigate_offline
+from ...agents.recorded import recorded_observation
 from ...agents.schemas import Contract, Incident
 from ...agents.tools.client import open_tools
 
@@ -34,6 +35,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 load_dotenv(Path(__file__).resolve().parents[4] / ".env")
 
+HEARTBEAT_SECONDS = 5
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 
@@ -42,10 +44,9 @@ class Settings(BaseSettings):
 
     target_database: str
     schema_name: str = "public"
-    investigation_mode: Literal["groq", "auto", "offline"] = "groq"
-    diagnostic_dsn: str = ""
-    evidence_url: str = ""
-    model: str = ""
+    diagnostic_dsn: str
+    evidence_url: str
+    model: str
     tool_budget: int = Field(default=1, ge=1, le=12)
     deadline_seconds: float = Field(default=60, ge=1, le=120)
     tool_timeout_seconds: float = Field(default=6, gt=0, le=15)
@@ -64,11 +65,6 @@ class ProviderErrorResponse(Contract):
 def settings() -> Settings:
     try:
         config = Settings()
-        if not config.target_database.strip() or not config.schema_name.strip():
-            raise ValueError("Incomplete investigation target")
-        if config.investigation_mode == "offline":
-            return config
-
         url = urlsplit(config.evidence_url)
 
         if (
@@ -85,6 +81,8 @@ def settings() -> Settings:
         if not all(
             value.strip()
             for value in (
+                config.target_database,
+                config.schema_name,
                 config.diagnostic_dsn,
                 config.model,
             )
@@ -93,7 +91,13 @@ def settings() -> Settings:
 
         return config
 
-    except (ValueError, ValidationError):
+    except ValueError as exc:
+        # Name the settings only. Their values can contain credentials.
+        fields = (
+            sorted({".".join(map(str, error["loc"])) for error in exc.errors(include_input=False)})
+            if isinstance(exc, ValidationError) else ["required values or evidence_url"]
+        )
+        logger.warning("Investigation settings are invalid: %s", ", ".join(fields))
         raise HTTPException(
             status_code=503,
             detail="Investigation is not configured",
@@ -101,9 +105,6 @@ def settings() -> Settings:
 
 
 def chat_model(config: Annotated[Settings, Depends(settings)]):
-    if config.investigation_mode == "offline":
-        return None
-
     groq_api_key = os.getenv("GROQ_API_KEY")
 
     if not groq_api_key:
@@ -117,22 +118,13 @@ def chat_model(config: Annotated[Settings, Depends(settings)]):
         api_key=groq_api_key,
         base_url=GROQ_BASE_URL,
         timeout=config.deadline_seconds,
-        # Let a 429 reach the fallback before SDK backoff exhausts the deadline.
-        max_retries=0 if config.investigation_mode == "auto" else 2,
+        max_retries=2,
         max_tokens=1200,
     )
 
 
-@router.post(
-    "/api/v1/investigations",
-    response_model=InvestigationResult,
-    responses={502: {"model": ProviderErrorResponse, "description": "Groq rejected the model request"}},
-)
-async def run_investigation(
-    body: InvestigationRequest,
-    config: Annotated[Settings, Depends(settings)],
-    model: Annotated[ChatOpenAI | None, Depends(chat_model)],
-) -> InvestigationResult:
+def prepare(body: InvestigationRequest, config: Annotated[Settings, Depends(settings)]):
+    """Validate the request and scope its tools before any work or streaming starts."""
     incident = body.incident
 
     try:
@@ -159,13 +151,6 @@ async def run_investigation(
             detail="Incident starts in the future",
         )
 
-    ledger = Ledger()
-    investigation_id = str(uuid4())
-    if config.investigation_mode == "offline":
-        return await run_in_threadpool(
-            investigate_offline, incident, investigation_id, ledger,
-        )
-
     end = min(
         now,
         (incident.window.end or now) + timedelta(seconds=30),
@@ -190,12 +175,24 @@ async def run_investigation(
         },
     }
 
+    return context, environments
+
+
+Prepared = Annotated[tuple, Depends(prepare)]
+
+
+async def execute(context, environments, config, model, ledger) -> InvestigationResult:
+    incident = context.incident
+    investigation_id = str(uuid4())
+    # Hold back part of the deadline so collected evidence still gets a report.
+    deadline = asyncio.get_running_loop().time() + config.deadline_seconds
+    collect_until = deadline - min(20, config.deadline_seconds / 4)
+    recorded = await run_in_threadpool(recorded_observation, incident)
     started = False
     rejection = None
-    rate_limit = None
 
     try:
-        async with asyncio.timeout(config.deadline_seconds):
+        async with asyncio.timeout_at(deadline):
             async with open_tools(
                 config.target_database,
                 environments,
@@ -211,25 +208,18 @@ async def run_investigation(
                         investigation_id=investigation_id,
                         budget=config.tool_budget,
                         tool_timeout=config.tool_timeout_seconds,
+                        recorded=recorded,
+                        collect_until=collect_until,
                     )
                 except ProviderRejection as exc:
                     # Capture before MCP's async task groups can wrap the exception.
                     rejection = exc.detail
-                except ProviderRateLimit as exc:
-                    rate_limit = str(exc)
 
     except Exception as exc:  # noqa: BLE001
-        if rejection is not None or rate_limit is not None:
-            logger.warning("MCP cleanup failed after a provider error for investigation %s", investigation_id)
+        if rejection is not None:
+            logger.warning("MCP cleanup failed after provider rejection for investigation %s", investigation_id)
         else:
             return interrupted_investigation(exc, started, incident.incident_id, investigation_id, ledger)
-
-    if rate_limit is not None:
-        if config.investigation_mode == "auto":
-            return await run_in_threadpool(
-                investigate_offline, incident, investigation_id, ledger, rate_limited=True,
-            )
-        return partial_result(incident.incident_id, investigation_id, ledger, rate_limit)
 
     logger.warning(
         "Groq rejected investigation %s during %s (status=%s code=%s param=%s request_id=%s)",
@@ -237,6 +227,67 @@ async def run_investigation(
         rejection.provider_code, rejection.rejected_parameter, rejection.request_id,
     )
     raise HTTPException(status_code=502, detail=rejection.model_dump(exclude_none=True))
+
+
+@router.post(
+    "/api/v1/investigations",
+    response_model=InvestigationResult,
+    responses={502: {"model": ProviderErrorResponse, "description": "Groq rejected the model request"}},
+)
+async def run_investigation(
+    prepared: Prepared,
+    config: Annotated[Settings, Depends(settings)],
+    model: Annotated[ChatOpenAI, Depends(chat_model)],
+) -> InvestigationResult:
+    return await execute(*prepared, config, model, Ledger())
+
+
+@router.post(
+    "/api/v1/investigations/stream",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"application/x-ndjson": {}}, "description": "Progress events, then a result or error"}},
+)
+async def stream_investigation(
+    prepared: Prepared,
+    config: Annotated[Settings, Depends(settings)],
+    model: Annotated[ChatOpenAI, Depends(chat_model)],
+) -> StreamingResponse:
+    """Report each tool call as it happens. The last line is a result or an error."""
+    return StreamingResponse(
+        progress_lines(prepared, config, model),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+async def progress_lines(prepared, config, model):
+    queue = asyncio.Queue()
+
+    async def work():
+        # MCP sessions must open and close in one task, so the whole run stays here.
+        try:
+            result = await execute(*prepared, config, model, Ledger(queue.put_nowait))
+            queue.put_nowait({"type": "result", "result": result.model_dump(mode="json")})
+        except HTTPException as exc:
+            queue.put_nowait({"type": "error", "status": exc.status_code, "detail": exc.detail})
+        except Exception:
+            logger.exception("Streamed investigation failed")
+            queue.put_nowait({"type": "error", "status": 500, "detail": "The investigation failed"})
+
+    task = asyncio.create_task(work())
+    try:
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), HEARTBEAT_SECONDS)
+            except TimeoutError:
+                yield "\n"  # Keeps idle connections open while the model is thinking.
+                continue
+            yield json.dumps(event) + "\n"
+            if event["type"] in {"result", "error"}:
+                return
+    finally:
+        # A browser that leaves must not keep spending model quota.
+        task.cancel()
 
 
 def interrupted_investigation(exc, started, incident_id, investigation_id, ledger):

@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import type { FormEvent } from 'react'
+import { BenchmarkPanel } from './BenchmarkPanel'
+import { PanelFeedback, type PanelStatus } from './PanelFeedback'
+import { InvestigationPanel } from './InvestigationPanel'
+import { IncidentEvidence } from './IncidentEvidence'
+import { VerificationPanel } from './VerificationPanel'
 import { api } from './api'
 import type { Incident, LogEntry, MonitoringEvent } from './api'
+import { monitoringMessage } from './monitoringMessage'
 import { useResource } from './useResource'
 
 // ─── Utilities ────────────────────────────────────────────────────────────────
@@ -22,18 +28,7 @@ function ts(raw?: string | null) {
 }
 
 type Status = 'healthy' | 'checking' | 'check failed'
-type PanelStatus = 'loading' | 'ready' | 'failed'
 type View = 'dashboard' | 'elastic' | 'logs' | 'events' | 'incidents' | 'benchmarks'
-
-function PanelFeedback({ status, empty, children }: {
-  status: PanelStatus
-  empty: boolean
-  children: ReactNode
-}) {
-  if (status === 'failed') return <p className="empty-state" role="status">Unable to load this source.</p>
-  if (status === 'ready' && empty) return <p className="empty-state">{children}</p>
-  return null
-}
 
 // ─── Status dot ───────────────────────────────────────────────────────────────
 
@@ -44,8 +39,8 @@ function StatusDot({ status }: { status: Status }) {
 
 // ─── Severity chip ─────────────────────────────────────────────────────────────
 
-function Chip({ level }: { level: ReturnType<typeof severity> }) {
-  return <span className={`chip chip-${level}`}>{level}</span>
+function Chip({ level, label = level }: { level: ReturnType<typeof severity>; label?: string }) {
+  return <span className={`chip chip-${level}`}>{label}</span>
 }
 
 // ─── Stat tile ────────────────────────────────────────────────────────────────
@@ -62,7 +57,11 @@ function StatTile({ label, value, sub, accent }: { label: string; value?: number
 
 // ─── Log stream ───────────────────────────────────────────────────────────────
 
-function LogStream({ logs, status }: { logs: LogEntry[]; status: PanelStatus }) {
+function LogStream({ logs, status, onBrowse }: {
+  logs: LogEntry[]
+  status: PanelStatus
+  onBrowse?: (incident: Incident) => void
+}) {
   const bottomRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -76,13 +75,22 @@ function LogStream({ logs, status }: { logs: LogEntry[]; status: PanelStatus }) 
       </header>
       <div className="log-scroll" role="log" aria-live="polite" aria-label="PostgreSQL log stream">
         <PanelFeedback status={status} empty={logs.length === 0}>No log entries in the last 24 hours.</PanelFeedback>
-        {[...logs].reverse().map((row, i) => (
-          <div key={row.event.id ?? i} className={`log-row log-row--${severity(row.severity)}`}>
-            <span className="log-ts">{ts(row.timestamp)}</span>
-            <Chip level={severity(row.severity)} />
-            <span className="log-msg">{row.error_message ?? 'No message recorded'}</span>
-          </div>
-        ))}
+        {[...logs].reverse().map((row, i) => {
+          const { database, timestamp, event: { id } } = row
+          return (
+            <div key={id ?? i} className={`log-row log-row--${severity(row.severity)}`}>
+              <span className="log-ts">{ts(row.timestamp)}</span>
+              <Chip level={severity(row.severity)} />
+              <span className="log-msg">{row.error_message ?? 'No message recorded'}</span>
+              {onBrowse && database && timestamp && id && (
+                <button className="browser-btn log-evidence-btn" type="button" onClick={() => onBrowse({
+                  incident_id: id, source: 'elasticsearch', database, timestamp,
+                  normalized_incident: row.normalized_incident,
+                })}>Browse evidence</button>
+              )}
+            </div>
+          )
+        })}
         <div ref={bottomRef} />
       </div>
     </section>
@@ -91,26 +99,41 @@ function LogStream({ logs, status }: { logs: LogEntry[]; status: PanelStatus }) 
 
 // ─── Incidents feed ───────────────────────────────────────────────────────────
 
-function IncidentFeed({ incidents, status }: { incidents: Incident[]; status: PanelStatus }) {
+function incidentKey(incident: Incident) {
+  return `${incident.source}:${incident.incident_id}`
+}
+
+function IncidentFeed({ incidents, status, onSelect, selection }: {
+  incidents: Incident[]
+  status: PanelStatus
+  onSelect?: (incident: Incident) => void
+  selection?: string
+}) {
   return (
     <section className="panel incident-panel">
       <header className="panel-header">
-        <h2>Incidents</h2>
+        <h2>{onSelect ? 'Recent incidents' : 'Incidents'}</h2>
         {status === 'loading' && <span className="loading-pill">fetching</span>}
       </header>
       <PanelFeedback status={status} empty={incidents.length === 0}>No incidents recorded.</PanelFeedback>
       <ul className="incident-list">
         {incidents.map(inc => (
-          <li key={`${inc.source}:${inc.incident_id}`} className={`incident-row incident-row--${severity(inc.severity)}`}>
+          <li key={incidentKey(inc)} className={`incident-row incident-row--${severity(inc.severity)}`}>
             <div className="incident-header-row">
-              <Chip level={severity(inc.severity)} />
+              <Chip level={severity(inc.severity)} label={inc.severity ? undefined : 'Unrated'} />
               <span className="incident-ts">{ts(inc.started_at ?? inc.timestamp)}</span>
             </div>
+            {inc.scenario && <p className="incident-scenario">{inc.scenario.replaceAll('-', ' ')}</p>}
             <p className="incident-msg">{inc.database ?? 'Database unknown'}</p>
             {inc.source === 'elasticsearch' && inc.error_message && (
               <p className="incident-msg">{inc.error_message}</p>
             )}
-            {inc.source && <span className="incident-source">{inc.source}</span>}
+            {onSelect && (
+              <button className="incident-select" type="button" aria-label={`View evidence for ${inc.incident_id}`}
+                aria-pressed={selection === incidentKey(inc)}
+                onClick={() => onSelect(inc)} />
+            )}
+            {inc.source && <span className="incident-source">{inc.source === 'fault_injection' ? 'Fault injection' : 'Elasticsearch'}</span>}
           </li>
         ))}
       </ul>
@@ -162,7 +185,7 @@ function EventsTable({ events, status, dataset, onDataset }: {
                 <tr key={ev.id ?? i} className={`event-row event-row--${severity(ev.log?.level)}`}>
                   <td className="mono">{ts(ev['@timestamp'])}</td>
                   <td className="mono">{ev.data_stream?.dataset ?? ev.event?.dataset ?? '—'}</td>
-                  <td>{ev.message ?? (ev.postgresql ? JSON.stringify(ev.postgresql) : '—')}</td>
+                  <td>{monitoringMessage(ev) ?? '—'}</td>
                 </tr>
               ))}
             </tbody>
@@ -214,7 +237,7 @@ const ELASTIC_TABS = [
   { id: 'elastic', label: 'Elasticsearch', url: 'http://localhost:9200' },
 ]
 
-function ElasticWindow({ full = false }) {
+function ElasticWindow() {
   const [activeTab, setActiveTab] = useState(ELASTIC_TABS[0].id)
   const [urlInput, setUrlInput] = useState(ELASTIC_TABS[0].url)
   const [frameSrc, setFrameSrc] = useState(ELASTIC_TABS[0].url)
@@ -233,7 +256,7 @@ function ElasticWindow({ full = false }) {
   }
 
   return (
-    <section className={`panel browser-window ${full ? 'browser-window--full' : ''}`} aria-label="Elasticsearch browser window">
+    <section className="panel browser-window" aria-label="Elasticsearch browser window">
       <div className="browser-tabbar" role="tablist" aria-label="Elasticsearch views">
         <div className="browser-tabs">
           {ELASTIC_TABS.map(tab => (
@@ -373,6 +396,11 @@ function Dashboard({ logs, events, incidents, incStatus, logStatus, evStatus }: 
   incStatus: PanelStatus; logStatus: PanelStatus; evStatus: PanelStatus
 }) {
   const critical = incidents.filter(i => severity(i.severity) === 'critical').length
+  // Fault-injection incidents carry no severity, so zero critical would be misleading.
+  const unrated = incidents.filter(i => !i.severity).length
+  const severitySummary = incidents.length > 0 && unrated === incidents.length
+    ? 'severity not rated'
+    : `${critical} critical${unrated ? `, ${unrated} unrated` : ''} in latest batch`
   return (
     <div className="dashboard-view">
       <h1>System health</h1>
@@ -380,7 +408,7 @@ function Dashboard({ logs, events, incidents, incStatus, logStatus, evStatus }: 
         <StatTile
           label="Incidents"
           value={incStatus === 'ready' ? incidents.length : undefined}
-          sub={incStatus === 'ready' ? `${critical} critical in latest batch` : 'unavailable'}
+          sub={incStatus === 'ready' ? severitySummary : 'unavailable'}
           accent={critical > 0 ? 'critical' : undefined}
         />
         <StatTile
@@ -399,8 +427,6 @@ function Dashboard({ logs, events, incidents, incStatus, logStatus, evStatus }: 
         <IncidentFeed incidents={incidents.slice(0, 10)} status={incStatus} />
         <LogStream logs={logs.slice(0, 40)} status={logStatus} />
       </div>
-
-      <ElasticWindow />
     </div>
   )
 }
@@ -411,13 +437,20 @@ const REQUEST_LIMIT = 100
 const loadHealth = (signal: AbortSignal) => api.health(signal)
 const loadLogs = (signal: AbortSignal) => api.logs({ limit: REQUEST_LIMIT }, signal)
 const loadEvents = (signal: AbortSignal) => api.events({ limit: REQUEST_LIMIT }, signal)
-const loadIncidents = (signal: AbortSignal) => api.incidents({ limit: REQUEST_LIMIT }, signal)
+const loadIncidents = (signal: AbortSignal) => api.incidents({ since: new Date(Date.now() - 86400000).toISOString(), limit: REQUEST_LIMIT }, signal)
 
 export default function App() {
-  const [view, setView] = useState<View>('dashboard')
+  const [view, setView] = useState<View>('incidents')
+  const [selected, setSelected] = useState<Incident>()
+  const incidentDetails = useRef<HTMLElement>(null)
+  const revealSelection = useRef(false)
   const [live, setLive] = useState(true)
   const [dataset, setDataset] = useState('')
   const [refresh, setRefresh] = useState(0)
+  const [incidentRefresh, setIncidentRefresh] = useState(0)
+  const [simulationMessage, setSimulationMessage] = useState('')
+  const [simulating, setSimulating] = useState(false)
+  const simulationPending = useRef(false)
   const [poll, setPoll] = useState(0)
   const loadSelectedEvents = useCallback(
     (signal: AbortSignal) => api.events({ limit: REQUEST_LIMIT, dataset }, signal),
@@ -425,9 +458,28 @@ export default function App() {
   )
   const health = useResource(loadHealth, refresh, poll)
   const logs = useResource(loadLogs, refresh, poll)
-  const incidents = useResource(loadIncidents, refresh, poll)
+  const incidents = useResource(loadIncidents, refresh + incidentRefresh, poll)
   // Keep the overview independent of the filter on the dedicated events view.
   const events = useResource(dataset && view === 'events' ? loadSelectedEvents : loadEvents, refresh, poll)
+
+  async function simulateIncident() {
+    if (simulationPending.current) return
+    simulationPending.current = true
+    setSimulating(true)
+    setSimulationMessage('Running the missing-index simulation…')
+    try {
+      const { incident_id } = await api.simulateMissingIndex()
+      setIncidentRefresh(value => value + 1)
+      setSimulationMessage(`Created missing-index incident ${incident_id}.`)
+    } catch (error) {
+      setSimulationMessage(error instanceof Error && error.name === 'Error'
+        ? error.message
+        : 'The simulation response was interrupted. Check the recent incidents before retrying.')
+    } finally {
+      simulationPending.current = false
+      setSimulating(false)
+    }
+  }
 
   useEffect(() => {
     if (!live) return
@@ -441,6 +493,29 @@ export default function App() {
   const logRows = logs.status === 'ready' ? logs.data.events : []
   const eventRows = events.status === 'ready' ? events.data.events : []
   const incidentRows = incidents.status === 'ready' ? incidents.data.incidents : []
+  const selection = selected ? incidentKey(selected) : undefined
+
+  const focusIncidentDetails = useCallback(() => {
+    const details = incidentDetails.current
+    details?.focus({ preventScroll: true })
+    details?.scrollIntoView?.({ block: 'start' })
+  }, [])
+
+  useEffect(() => {
+    if (!revealSelection.current || !incidentDetails.current) return
+    revealSelection.current = false
+    focusIncidentDetails()
+  }, [selected, view, focusIncidentDetails])
+
+  function showIncident(incident: Incident) {
+    if (view === 'incidents' && selection === incidentKey(incident)) {
+      focusIncidentDetails()
+      return
+    }
+    revealSelection.current = true
+    setSelected(incident)
+    setView('incidents')
+  }
 
   return (
     <div className="app-shell">
@@ -472,13 +547,13 @@ export default function App() {
           {view === 'elastic' && (
             <div className="full-view">
               <h1>Elasticsearch</h1>
-              <ElasticWindow full />
+              <ElasticWindow />
             </div>
           )}
           {view === 'logs' && (
             <div className="full-view">
               <h1>PostgreSQL logs</h1>
-              <LogStream logs={logRows} status={logs.status} />
+              <LogStream logs={logRows} status={logs.status} onBrowse={showIncident} />
             </div>
           )}
           {view === 'events' && (
@@ -495,15 +570,41 @@ export default function App() {
           {view === 'incidents' && (
             <div className="full-view">
               <h1>Incidents</h1>
-              <IncidentFeed incidents={incidentRows} status={incidents.status} />
+              <div className="page-toolbar">
+                <button type="button" className="browser-btn" disabled={simulating} onClick={simulateIncident}>
+                  Simulate missing-index incident
+                </button>
+                {simulationMessage && <p role="status">{simulationMessage}</p>}
+              </div>
+              <div className="incident-workspace">
+              <div className="incident-sidebar">
+                <IncidentFeed incidents={incidentRows} status={incidents.status}
+                  selection={selection} onSelect={showIncident} />
+                {incidents.status === 'ready' && incidents.data.count >= REQUEST_LIMIT && <p>Incident list limit reached.</p>}
+              </div>
+              {!selected && <p className="panel empty-state">Select an incident to investigate it and review its evidence.</p>}
+              {selected && (
+                <section key={selection} ref={incidentDetails} className="incident-evidence incident-details"
+                  tabIndex={-1} aria-label="Selected incident details">
+                  <header className="incident-heading">
+                    <h2>{selected.scenario
+                      ? `${selected.scenario[0].toUpperCase()}${selected.scenario.slice(1).replaceAll('-', ' ')} incident`
+                      : 'PostgreSQL log event'}</h2>
+                    <p>{ts(selected.started_at ?? selected.timestamp)} · database {selected.database ?? 'unknown'}</p>
+                  </header>
+                  <InvestigationPanel incident={selected.normalized_incident} />
+                  <VerificationPanel incidentId={selected.incident_id}
+                    supported={selected.source === 'fault_injection' && selected.scenario === 'missing-index'} />
+                  <IncidentEvidence incident={selected} />
+                </section>
+              )}
+              </div>
             </div>
           )}
           {view === 'benchmarks' && (
             <div className="full-view">
               <h1>Benchmarks</h1>
-              <section className="panel">
-                <p className="empty-state">Benchmark comparisons are not available yet.</p>
-              </section>
+              <BenchmarkPanel />
             </div>
           )}
         </main>

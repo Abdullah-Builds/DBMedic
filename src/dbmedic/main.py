@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from threading import Lock
+from typing import Annotated, Any, Literal
 
+import psycopg
 from elasticsearch import Elasticsearch
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.exc import ArgumentError
 
+from .agents.incidents import incident_from_record
+from .agents.schemas import Contract
 from .api.routes.investigations import router as investigation_router
+from .fault_injection.injector import LAB_ROWS, FaultInjector
 from .monitoring.elk_client import (
     default_since,
     make_client,
@@ -25,6 +32,8 @@ ROOT = Path(__file__).resolve().parents[2]
 INCIDENTS_PATH = Path(
     os.getenv("FAULT_INJECTION_RECORD", ROOT / "data/fault_injections/incidents.jsonl")
 )
+logger = logging.getLogger(__name__)
+simulation_lock = Lock()
 
 
 @asynccontextmanager
@@ -49,7 +58,7 @@ app.add_middleware(
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ],
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
@@ -78,6 +87,27 @@ def health(client: Annotated[Elasticsearch, Depends(es_client)]) -> dict[str, st
     return {"status": "healthy"}
 
 
+def with_normalized_incident(
+    row: dict[str, Any], record: dict[str, Any]
+) -> dict[str, Any]:
+    try:
+        incident = incident_from_record(record).model_dump(mode="json")
+    except ValueError:
+        incident = None
+    return {**row, "normalized_incident": incident}
+
+
+def log_with_incident(event: dict[str, Any]) -> dict[str, Any]:
+    row = normalize_event(event)
+    return with_normalized_incident(row, {
+        "source": "elasticsearch",
+        "incident_id": event.get("id"),
+        "database": row["database"],
+        "timestamp": row["timestamp"],
+        "severity": row["severity"],
+    })
+
+
 @app.get("/api/v1/postgresql/logs")
 def postgresql_logs(
     client: Annotated[Elasticsearch, Depends(es_client)],
@@ -103,7 +133,7 @@ def postgresql_logs(
         ) from exc
     return {
         "count": len(events),
-        "events": [normalize_event(event) for event in events],
+        "events": [log_with_incident(event) for event in events],
     }
 
 
@@ -138,9 +168,44 @@ def read_injected_incidents() -> list[dict[str, Any]]:
     records = []
     with INCIDENTS_PATH.open(encoding="utf-8") as source:
         for line in source:
-            if line.strip():
-                records.append(json.loads(line))
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                record = None
+            if isinstance(record, dict):
+                records.append(record)
+            else:
+                logger.warning("Skipped a malformed fault-injection record")
     return records
+
+
+class IncidentSimulation(Contract):
+    scenario: Literal["missing-index"]
+
+
+@app.post("/api/v1/incidents/simulate", status_code=201)
+def simulate_incident(body: IncidentSimulation, request: Request) -> dict[str, str]:
+    if os.getenv("DBMEDIC_ENABLE_SIMULATION") != "1":
+        raise HTTPException(status_code=403, detail="Local simulation is disabled")
+    if request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(status_code=403, detail="Simulation requires a local connection")
+    if not simulation_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="A simulation is already running")
+
+    try:
+        injector = FaultInjector(record_path=INCIDENTS_PATH)
+        if injector.target["host"] not in {"localhost", "127.0.0.1", "::1"}:
+            raise HTTPException(status_code=403, detail="Simulation requires a local database target")
+        record = injector.run(body.scenario, {"lookup_key": 42, "rows": LAB_ROWS})
+    except (psycopg.Error, ArgumentError, OSError, RuntimeError, ValueError) as exc:
+        logger.warning("Local incident simulation failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Simulation failed") from None
+    finally:
+        simulation_lock.release()
+
+    return {"incident_id": record["incident_id"]}
 
 
 @app.get("/api/v1/incidents")
@@ -183,4 +248,7 @@ def incidents(
         key=lambda item: item.get("started_at") or item.get("timestamp") or "",
         reverse=True,
     )
-    return {"count": len(results), "incidents": results[:limit]}
+    return {
+        "count": len(results),
+        "incidents": [with_normalized_incident(row, row) for row in results[:limit]],
+    }
