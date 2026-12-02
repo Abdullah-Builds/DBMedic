@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from threading import Lock
+from typing import Annotated, Any, Literal
 
 from elasticsearch import Elasticsearch
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from .agents.incidents import incident_from_record
+from .agents.schemas import Contract
 from .api.routes.investigations import router as investigation_router
+from .fault_injection.injector import LAB_ROWS, FaultInjector
 from .monitoring.elk_client import (
     default_since,
     make_client,
@@ -26,6 +30,8 @@ ROOT = Path(__file__).resolve().parents[2]
 INCIDENTS_PATH = Path(
     os.getenv("FAULT_INJECTION_RECORD", ROOT / "data/fault_injections/incidents.jsonl")
 )
+logger = logging.getLogger(__name__)
+simulation_lock = Lock()
 
 
 @asynccontextmanager
@@ -163,6 +169,35 @@ def read_injected_incidents() -> list[dict[str, Any]]:
             if line.strip():
                 records.append(json.loads(line))
     return records
+
+
+class IncidentSimulation(Contract):
+    scenario: Literal["missing-index"]
+
+
+@app.post("/api/v1/incidents/simulate", status_code=201)
+def simulate_incident(body: IncidentSimulation, request: Request) -> dict[str, str]:
+    if os.getenv("DBMEDIC_ENABLE_SIMULATION") != "1":
+        raise HTTPException(status_code=403, detail="Local simulation is disabled")
+    if request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(status_code=403, detail="Simulation requires a local connection")
+    if not simulation_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="A simulation is already running")
+
+    try:
+        injector = FaultInjector(record_path=INCIDENTS_PATH)
+        if injector.target["host"] not in {"localhost", "127.0.0.1", "::1"}:
+            raise HTTPException(status_code=403, detail="Simulation requires a local database target")
+        record = injector.run(body.scenario, {"lookup_key": 42, "rows": LAB_ROWS})
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Local incident simulation failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Simulation failed") from None
+    finally:
+        simulation_lock.release()
+
+    return {"incident_id": record["incident_id"]}
 
 
 @app.get("/api/v1/incidents")

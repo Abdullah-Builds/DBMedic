@@ -2,8 +2,8 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
 // https://vite.dev/config/
-export default defineConfig(({ mode }) => ({
-  devtools: mode === 'test' ? false : { apply: 'serve' },
+export default defineConfig({
+  devtools: false,
   plugins: [react()],
   server: {
     port: 3000,
@@ -19,4 +19,4 @@ export default defineConfig(({ mode }) => ({
       },
     },
   },
-}))
+})

@@ -239,7 +239,7 @@ const ELASTIC_TABS = [
   { id: 'elastic', label: 'Elasticsearch', url: 'http://localhost:9200' },
 ]
 
-function ElasticWindow({ full = false }) {
+function ElasticWindow() {
   const [activeTab, setActiveTab] = useState(ELASTIC_TABS[0].id)
   const [urlInput, setUrlInput] = useState(ELASTIC_TABS[0].url)
   const [frameSrc, setFrameSrc] = useState(ELASTIC_TABS[0].url)
@@ -258,7 +258,7 @@ function ElasticWindow({ full = false }) {
   }
 
   return (
-    <section className={`panel browser-window ${full ? 'browser-window--full' : ''}`} aria-label="Elasticsearch browser window">
+    <section className="panel browser-window" aria-label="Elasticsearch browser window">
       <div className="browser-tabbar" role="tablist" aria-label="Elasticsearch views">
         <div className="browser-tabs">
           {ELASTIC_TABS.map(tab => (
@@ -424,8 +424,6 @@ function Dashboard({ logs, events, incidents, incStatus, logStatus, evStatus }: 
         <IncidentFeed incidents={incidents.slice(0, 10)} status={incStatus} />
         <LogStream logs={logs.slice(0, 40)} status={logStatus} />
       </div>
-
-      <ElasticWindow />
     </div>
   )
 }
@@ -446,6 +444,10 @@ export default function App() {
   const [live, setLive] = useState(true)
   const [dataset, setDataset] = useState('')
   const [refresh, setRefresh] = useState(0)
+  const [incidentRefresh, setIncidentRefresh] = useState(0)
+  const [simulationMessage, setSimulationMessage] = useState('')
+  const [simulating, setSimulating] = useState(false)
+  const simulationPending = useRef(false)
   const [poll, setPoll] = useState(0)
   const loadSelectedEvents = useCallback(
     (signal: AbortSignal) => api.events({ limit: REQUEST_LIMIT, dataset }, signal),
@@ -453,9 +455,28 @@ export default function App() {
   )
   const health = useResource(loadHealth, refresh, poll)
   const logs = useResource(loadLogs, refresh, poll)
-  const incidents = useResource(loadIncidents, refresh, poll)
+  const incidents = useResource(loadIncidents, refresh + incidentRefresh, poll)
   // Keep the overview independent of the filter on the dedicated events view.
   const events = useResource(dataset && view === 'events' ? loadSelectedEvents : loadEvents, refresh, poll)
+
+  async function simulateIncident() {
+    if (simulationPending.current) return
+    simulationPending.current = true
+    setSimulating(true)
+    setSimulationMessage('Running the missing-index simulation…')
+    try {
+      const { incident_id } = await api.simulateMissingIndex()
+      setIncidentRefresh(value => value + 1)
+      setSimulationMessage(`Created missing-index incident ${incident_id}.`)
+    } catch (error) {
+      setSimulationMessage(error instanceof Error && error.name === 'Error'
+        ? error.message
+        : 'The simulation response was interrupted. Check the recent incidents before retrying.')
+    } finally {
+      simulationPending.current = false
+      setSimulating(false)
+    }
+  }
 
   useEffect(() => {
     if (!live) return
@@ -523,7 +544,7 @@ export default function App() {
           {view === 'elastic' && (
             <div className="full-view">
               <h1>Elasticsearch</h1>
-              <ElasticWindow full />
+              <ElasticWindow />
             </div>
           )}
           {view === 'logs' && (
@@ -546,6 +567,12 @@ export default function App() {
           {view === 'incidents' && (
             <div className="full-view">
               <h1>Incidents</h1>
+              <div className="panel">
+                <button type="button" className="browser-btn" disabled={simulating} onClick={simulateIncident}>
+                  Simulate missing-index incident
+                </button>
+                {simulationMessage && <p role="status">{simulationMessage}</p>}
+              </div>
               <IncidentFeed incidents={incidentRows} status={incidents.status}
                 selection={selection} onSelect={showIncident} />
               {incidents.status === 'ready' && incidents.data.count >= REQUEST_LIMIT && <p>Incident list limit reached.</p>}

@@ -61,4 +61,18 @@ export const api = {
     get<{ count: number; events: MonitoringEvent[] }>('/api/v1/monitoring/events', signal, params),
   incidents: (params: ListQuery, signal: AbortSignal) =>
     get<{ count: number; incidents: Incident[] }>('/api/v1/incidents', signal, params),
+  simulateMissingIndex: async (): Promise<{ incident_id: string }> => {
+    const response = await fetch('/api/v1/incidents/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scenario: 'missing-index' }),
+      signal: AbortSignal.timeout(45_000),
+    })
+    if (response.status === 403) {
+      throw new Error('Simulation requires the local startup script and a loopback PostgreSQL address.')
+    }
+    if (response.status === 409) throw new Error('A simulation is already running.')
+    if (!response.ok) throw new Error('Simulation failed. Check the local PostgreSQL connection.')
+    return response.json()
+  },
 }

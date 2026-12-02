@@ -30,6 +30,18 @@ AI-Powered Autonomous PostgreSQL Self-Healing Platform.
 
 ## Setup
 
+On Linux or WSL, start PostgreSQL, ELK, FastAPI, and the frontend together
+from the repository root:
+
+```bash
+bash scripts/start-dev.sh
+```
+
+Add `--sandbox` to start the remediation database after setting its passwords
+in `.env`, or `--install` to refresh dependencies after switching branches.
+Open the UI at http://localhost:3000. Ctrl+C stops the backend and frontend
+and leaves the Docker services running. The manual setup below is also available.
+
 Create a virtual environment:
 
     python -m venv .venv
@@ -71,6 +83,11 @@ Import `configs/elk/kibana/postgresql-dashboard.ndjson` in Kibana under **Stack 
 This Compose ELK setup disables Elasticsearch authentication for local development. Ports 9200, 5601, and 5044 bind to loopback.
 
 ## PostgreSQL fault injection
+
+With the local startup script running, open **Incidents** and click
+**Simulate missing-index incident** to run the demo from the browser.
+The simulation uses the configured local PostgreSQL connection and refreshes
+the incident list when it finishes.
 
 Run faults independently against the PostgreSQL variables in `.env`. If you set the optional `MAIN_DATABASE_URL`, keep its credentials aligned with `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, and `POSTGRES_PORT`. Every command requires `--confirm-main-db`. Schema-based faults use a temporary `dbmedic_fault_*` schema. The missing-index scenario records the same lookup plan before and after dropping its index, then rolls back the schema. The lock scenario drops its schema after both transactions finish.
 
