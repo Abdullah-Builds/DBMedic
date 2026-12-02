@@ -1,0 +1,6 @@
+\set ON_ERROR_STOP on
+SELECT 'CREATE ROLE dbmedic_snapshot LOGIN'
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'dbmedic_snapshot')
+\gexec
+GRANT pg_read_all_data TO dbmedic_snapshot;
+ALTER ROLE dbmedic_snapshot SET default_transaction_read_only = on;

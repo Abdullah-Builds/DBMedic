@@ -1,0 +1,31 @@
+
+{
+  "project": "DBMedic",
+  "review_policy": {
+    "enabled": true,
+    "require_all_collaborators": true,
+    "require_review_from_each_collaborator": true,
+    "require_review_submission": true,
+    "minimum_approvals": 0,
+    "include_pull_request_author": false,
+    "include_repository_owner": true
+  },
+  "owner_merge_policy": {
+    "enabled": true,
+    "allow_direct_merge_by_pr_author": true,
+    "bypass_reviewer_requirements": true,
+    "require_successful_workflows": true,
+    "require_security_checks": true,
+    "require_code_quality_checks": true,
+    "require_database_tests": true
+  },
+  "required_status_checks": [
+    "Code Quality & Security"
+  ],
+  "merge_policy": {
+    "block_on_failed_workflows": true,
+    "block_on_pending_workflows": true,
+    "block_on_unresolved_conflicts": true,
+    "allow_admin_override": true
+  }
+}

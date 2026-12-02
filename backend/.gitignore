@@ -1,0 +1,15 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.idea/
+.vscode/
+data/olist/raw/*
+data/olist/processed/*
+data/workload_runs/
+data/fault_injections/
+evaluation/reports/*
+
+data/sandbox/

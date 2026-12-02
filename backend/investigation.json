@@ -1,0 +1,43 @@
+{
+  "report": {
+    "investigation_id": "30066e7f-12fd-436d-9735-fc95169c6fb9",
+    "incident_id": "7dd0ab4a-c527-4917-8128-5398bd27de4c",
+    "status": "inconclusive",
+    "root_cause_hypothesis": null,
+    "confidence": null,
+    "supporting_evidence_ids": [],
+    "alternative_explanations": [],
+    "missing_evidence": [
+      "Query execution plans demonstrating the sequential scan",
+      "Current index definitions for tables involved in the lookup",
+      "Statistics on column cardinality and usage patterns",
+      "Workload query logs identifying the specific lookup query"
+    ],
+    "remediation": null
+  },
+  "evidence": {
+    "ev-1": {
+      "source": "elasticsearch",
+      "target": "Olist",
+      "captured_at": "2026-11-30T12:04:58.911424Z",
+      "truncated": false,
+      "data": {
+        "rows": []
+      }
+    }
+  },
+  "trace": [
+    {
+      "tool": "search_logs",
+      "arguments": {
+        "level": "warning",
+        "limit": 20
+      },
+      "outcome": "empty",
+      "latency_ms": 2507,
+      "evidence_id": "ev-1"
+    }
+  ],
+  "completion_reason": "The diagnostic call budget was reached.",
+  "raw_model_response": null
+}

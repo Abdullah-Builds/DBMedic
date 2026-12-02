@@ -1,0 +1,45 @@
+outputs:
+  default:
+    type: logstash
+    hosts: ["logstash:5044"]
+
+inputs:
+  - id: postgresql-logs
+    type: filestream
+    use_output: default
+    data_stream.dataset: postgresql.log
+    paths:
+      - /var/log/postgresql/*.log
+
+  - id: postgresql-activity
+    type: postgresql/metrics
+    use_output: default
+    streams:
+      - metricsets: [activity]
+        data_stream.dataset: postgresql.activity
+        period: 10s
+        hosts: ["postgres://postgres:5432/${env.POSTGRES_DB}?sslmode=disable"]
+        username: ${env.POSTGRES_MONITOR_USER}
+        password: ${env.POSTGRES_MONITOR_PASSWORD}
+
+  - id: postgresql-database
+    type: postgresql/metrics
+    use_output: default
+    streams:
+      - metricsets: [database]
+        data_stream.dataset: postgresql.database
+        period: 30s
+        hosts: ["postgres://postgres:5432/${env.POSTGRES_DB}?sslmode=disable"]
+        username: ${env.POSTGRES_MONITOR_USER}
+        password: ${env.POSTGRES_MONITOR_PASSWORD}
+
+  - id: postgresql-bgwriter
+    type: postgresql/metrics
+    use_output: default
+    streams:
+      - metricsets: [bgwriter]
+        data_stream.dataset: postgresql.bgwriter
+        period: 30s
+        hosts: ["postgres://postgres:5432/${env.POSTGRES_DB}?sslmode=disable"]
+        username: ${env.POSTGRES_MONITOR_USER}
+        password: ${env.POSTGRES_MONITOR_PASSWORD}
