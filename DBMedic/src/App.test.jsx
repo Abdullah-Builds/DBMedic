@@ -83,6 +83,9 @@ it('keeps evidence scoped when switching from an injection to an Elasticsearch e
   })
   render(<App />)
   expect(screen.getByRole('heading', { level: 1, name: 'Incidents' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Dashboard' }))
+  expect(await screen.findByText('severity not rated')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: /^Incidents/ }))
   fireEvent.click(await screen.findByRole('button', { name: 'View evidence for a' }))
   function expectEvidenceScope(database, since, until) {
     const scope = { database, since, until, limit: 100 }
@@ -91,11 +94,11 @@ it('keeps evidence scoped when switching from an injection to an Elasticsearch e
       expect(api.events).toHaveBeenCalledWith({ ...scope, dataset }, expect.anything())
     }
   }
-  await waitFor(() => expectEvidenceScope('first', start, end))
+  await waitFor(() => expectEvidenceScope('first', '2026-01-01T09:59:30.000Z', '2026-01-01T10:01:30.000Z'))
   expect(api.incidents).toHaveBeenCalledWith({ since: expect.any(String), limit: 100 }, expect.anything())
   expect(screen.getByText('missing index')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'View evidence for c' }))
-  await waitFor(() => expectEvidenceScope('third', start, end))
+  await waitFor(() => expectEvidenceScope('third', '2026-01-01T09:59:30.000Z', '2026-01-01T10:01:30.000Z'))
   await act(async () => finishOld({ events: [{ error_message: 'Old database log' }] }))
   expect(screen.queryByText('Old database log')).toBeNull()
   expect(await screen.findByText('No postgresql database metrics in this window.')).toBeTruthy()
@@ -132,14 +135,14 @@ it('submits only the normalized incident from either entry point and ignores lat
   api.events.mockResolvedValue({ events: [] })
 
   let finishFirst
-  const result = (incidentId, hypothesis) => Response.json({
+  const result = (incidentId, hypothesis) => new Response(JSON.stringify({ type: 'result', result: {
     report: {
       status: 'partial', incident_id: incidentId, root_cause_hypothesis: hypothesis,
       supporting_evidence_ids: [], alternative_explanations: [], missing_evidence: ['Query plan'],
     },
     evidence: {}, trace: [], completion_reason: 'Tool budget reached.',
     raw_model_response: { secret: 'raw response should stay hidden' },
-  })
+  } }))
   const fetchMock = vi.fn()
     .mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve }))
     .mockImplementationOnce(async () => result('log', 'Log hypothesis'))
@@ -158,7 +161,7 @@ it('submits only the normalized incident from either entry point and ignores lat
   fireEvent.click(screen.getByRole('button', { name: 'Investigate' }))
   expect(await screen.findByText('Log hypothesis')).toBeTruthy()
   expect(screen.getByText('Query plan')).toBeTruthy()
-  expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/investigations')
+  expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/investigations/stream')
   expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
     incident: { ...log, window: { start: '2026-01-01T09:55:00.000Z', end: '2026-01-01T10:05:00.000Z' } },
   })

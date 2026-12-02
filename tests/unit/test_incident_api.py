@@ -94,7 +94,7 @@ def test_incidents_only_returns_completed_fault_records(tmp_path, monkeypatch):
             "error": "capacity check failed",
         },
     ]
-    record_path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    record_path.write_text("truncated {\n" + "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
     monkeypatch.setattr("src.dbmedic.main.INCIDENTS_PATH", record_path)
     with TestClient(app) as client:
         response = client.get("/api/v1/incidents")

@@ -129,11 +129,9 @@ function IncidentFeed({ incidents, status, onSelect, selection }: {
               <p className="incident-msg">{inc.error_message}</p>
             )}
             {onSelect && (
-              <button className="browser-btn" type="button" aria-label={`View evidence for ${inc.incident_id}`}
+              <button className="incident-select" type="button" aria-label={`View evidence for ${inc.incident_id}`}
                 aria-pressed={selection === incidentKey(inc)}
-                onClick={() => onSelect(inc)}>
-                View evidence
-              </button>
+                onClick={() => onSelect(inc)} />
             )}
             {inc.source && <span className="incident-source">{inc.source === 'fault_injection' ? 'Fault injection' : 'Elasticsearch'}</span>}
           </li>
@@ -398,6 +396,11 @@ function Dashboard({ logs, events, incidents, incStatus, logStatus, evStatus }: 
   incStatus: PanelStatus; logStatus: PanelStatus; evStatus: PanelStatus
 }) {
   const critical = incidents.filter(i => severity(i.severity) === 'critical').length
+  // Fault-injection incidents carry no severity, so zero critical would be misleading.
+  const unrated = incidents.filter(i => !i.severity).length
+  const severitySummary = incidents.length > 0 && unrated === incidents.length
+    ? 'severity not rated'
+    : `${critical} critical${unrated ? `, ${unrated} unrated` : ''} in latest batch`
   return (
     <div className="dashboard-view">
       <h1>System health</h1>
@@ -405,7 +408,7 @@ function Dashboard({ logs, events, incidents, incStatus, logStatus, evStatus }: 
         <StatTile
           label="Incidents"
           value={incStatus === 'ready' ? incidents.length : undefined}
-          sub={incStatus === 'ready' ? `${critical} critical in latest batch` : 'unavailable'}
+          sub={incStatus === 'ready' ? severitySummary : 'unavailable'}
           accent={critical > 0 ? 'critical' : undefined}
         />
         <StatTile
@@ -567,24 +570,35 @@ export default function App() {
           {view === 'incidents' && (
             <div className="full-view">
               <h1>Incidents</h1>
-              <div className="panel">
+              <div className="page-toolbar">
                 <button type="button" className="browser-btn" disabled={simulating} onClick={simulateIncident}>
                   Simulate missing-index incident
                 </button>
                 {simulationMessage && <p role="status">{simulationMessage}</p>}
               </div>
-              <IncidentFeed incidents={incidentRows} status={incidents.status}
-                selection={selection} onSelect={showIncident} />
-              {incidents.status === 'ready' && incidents.data.count >= REQUEST_LIMIT && <p>Incident list limit reached.</p>}
+              <div className="incident-workspace">
+              <div className="incident-sidebar">
+                <IncidentFeed incidents={incidentRows} status={incidents.status}
+                  selection={selection} onSelect={showIncident} />
+                {incidents.status === 'ready' && incidents.data.count >= REQUEST_LIMIT && <p>Incident list limit reached.</p>}
+              </div>
+              {!selected && <p className="panel empty-state">Select an incident to investigate it and review its evidence.</p>}
               {selected && (
                 <section key={selection} ref={incidentDetails} className="incident-evidence incident-details"
                   tabIndex={-1} aria-label="Selected incident details">
+                  <header className="incident-heading">
+                    <h2>{selected.scenario
+                      ? `${selected.scenario[0].toUpperCase()}${selected.scenario.slice(1).replaceAll('-', ' ')} incident`
+                      : 'PostgreSQL log event'}</h2>
+                    <p>{ts(selected.started_at ?? selected.timestamp)} · database {selected.database ?? 'unknown'}</p>
+                  </header>
                   <InvestigationPanel incident={selected.normalized_incident} />
-                  <IncidentEvidence incident={selected} />
                   <VerificationPanel incidentId={selected.incident_id}
                     supported={selected.source === 'fault_injection' && selected.scenario === 'missing-index'} />
+                  <IncidentEvidence incident={selected} />
                 </section>
               )}
+              </div>
             </div>
           )}
           {view === 'benchmarks' && (

@@ -847,26 +847,11 @@ h2 {
   margin-top: 0.5rem;
 }
 
-.incident-row .browser-btn {
-  align-self: flex-start;
-}
-
-.incident-row .browser-btn[aria-pressed="true"] {
-  border-color: currentColor;
-}
-
 .investigation-panel {
   gap: 0.75rem;
 }
 
-.investigation-panel > button {
-  align-self: flex-start;
-}
-
-.investigation-panel ul,
-.investigation-panel ol {
-  padding-inline-start: 1.5rem;
-}
+.investigation-panel ul { list-style: disc; padding-inline-start: 1.25rem; }
 
 .investigation-panel pre {
   white-space: pre-wrap;
@@ -887,3 +872,91 @@ h2 {
 .verification-table { width: 100%; border-collapse: collapse; text-align: left; }
 .verification-table th,
 .verification-table td { padding: 0.5rem; border-bottom: 1px solid var(--border); }
+
+/* ─── Incident workspace ─────────────────────────────────────────────────────── */
+
+.primary-btn {
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 10px 24px;
+  font-size: var(--sz-ui);
+  font-weight: 600;
+  color: var(--surface);
+  background: var(--signal);
+  border-radius: 4px;
+}
+.primary-btn:hover:not(:disabled) { background: #79b8ff; }
+.primary-btn:disabled, .browser-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.page-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--gap); }
+.page-toolbar p { color: var(--muted); overflow-wrap: anywhere; }
+.page-toolbar .browser-btn { min-height: 32px; font-size: var(--sz-sm); }
+
+.incident-workspace {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+  gap: var(--gap);
+  align-items: start;
+}
+.incident-sidebar { position: sticky; top: 0; display: grid; gap: var(--gap-sm); }
+.incident-sidebar .incident-panel { max-height: calc(100svh - 190px); }
+.incident-sidebar h2 { font-size: var(--sz-ui); }
+
+/* The button covers its row, so the whole incident is one target. */
+.incident-row { position: relative; flex-shrink: 0; }
+.incident-select { position: absolute; inset: 0; }
+.incident-select:focus-visible { outline-offset: -2px; }
+.incident-row:has(.incident-select:hover) { background: var(--panel-alt); }
+.incident-row:has(.incident-select[aria-pressed="true"]) {
+  background: var(--panel-alt);
+  box-shadow: inset 3px 0 var(--signal);
+}
+
+.incident-details { gap: var(--gap); }
+.incident-details:focus-visible { outline: none; }
+.incident-heading p, .investigation-header p, .result-note { color: var(--muted); }
+.incident-details .panel h2 { font-size: 17px; }
+.incident-details h3 { font-size: var(--sz-ui); }
+.incident-details h4 { margin-top: var(--gap-sm); font-size: var(--sz-base); }
+
+.investigation-header { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); }
+.investigation-activity { color: var(--signal); font-weight: 500; }
+.investigation-error { padding: 12px; color: var(--critical); border: 1px solid var(--critical); }
+
+.result-summary { display: grid; gap: var(--gap-sm); padding: var(--gap); background: var(--panel-alt); }
+.result-facts { display: flex; flex-wrap: wrap; gap: var(--gap); }
+.result-status { font-weight: 600; color: var(--caution); }
+.result-status::first-letter { text-transform: uppercase; }
+.result-summary[data-status="diagnosed"] .result-status { color: var(--resolved); }
+.result-cause { max-width: 72ch; font-size: 16px; }
+
+.tool-calls { border: 1px solid var(--border); font-family: var(--font-mono); font-size: var(--sz-sm); }
+.incident-evidence .tool-calls li { margin: 0; padding: 8px 12px; }
+.tool-calls li + li { border-top: 1px solid var(--border); }
+.tool-calls li::before { content: '●'; margin-right: 10px; color: var(--caution); }
+.tool-calls li[data-outcome="ok"]::before { color: var(--resolved); }
+.tool-calls li[data-outcome="empty"]::before { color: var(--muted); }
+.tool-calls li[data-outcome="running"]::before { color: var(--signal); animation: pulse-ok 1.2s ease-in-out infinite; }
+
+.investigation-panel pre {
+  max-height: 320px;
+  overflow: auto;
+  padding: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--sz-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.investigation-panel > .browser-btn { align-self: flex-start; }
+
+@media (max-width: 1000px) {
+  .incident-workspace { grid-template-columns: minmax(0, 1fr); }
+  .incident-sidebar { position: static; }
+  .incident-sidebar .incident-panel { max-height: 260px; }
+}
+@media (max-width: 640px) {
+  .investigation-header { flex-direction: column; align-items: stretch; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tool-calls li::before { animation: none !important; }
+}

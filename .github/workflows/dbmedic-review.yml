@@ -110,13 +110,9 @@ jobs:
 
       - name: Validate Docker Compose
         run: |
-          if [ -f docker-compose.yml ]; then
-            docker compose -f docker-compose.yml config
-          elif [ -f compose.yaml ]; then
-            docker compose -f compose.yaml config
-          else
-            echo "No Docker Compose configuration found."
-          fi
+          docker compose --env-file .env.example -f docker/postgres/docker-compose.yml config -q
+          SANDBOX_ADMIN_PASSWORD=ci SANDBOX_EXPERIMENT_PASSWORD=ci docker compose --env-file .env.example \
+            -f docker/postgres/docker-compose.yml -f docker/postgres/docker-compose.sandbox.yml config -q
 
   sandbox-lifecycle:
     name: PostgreSQL sandbox lifecycle

@@ -168,8 +168,16 @@ def read_injected_incidents() -> list[dict[str, Any]]:
     records = []
     with INCIDENTS_PATH.open(encoding="utf-8") as source:
         for line in source:
-            if line.strip():
-                records.append(json.loads(line))
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                record = None
+            if isinstance(record, dict):
+                records.append(record)
+            else:
+                logger.warning("Skipped a malformed fault-injection record")
     return records
 
 

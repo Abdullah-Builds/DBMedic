@@ -29,16 +29,34 @@ class RunState(TypedDict):
 
 
 class Ledger:
-    def __init__(self):
+    def __init__(self, on_event=None):
+        self.on_event = on_event
         self.evidence: dict[str, ToolObservation] = {}
         self.trace: list[TraceEntry] = []
         self.seen: set[str] = set()
+
+    def emit(self, event: str, **fields):
+        if self.on_event is not None:
+            self.on_event({"type": event, **fields})
+
+    def add_evidence(self, observation: ToolObservation) -> str:
+        evidence_id = f"ev-{len(self.evidence) + 1}"
+        self.evidence[evidence_id] = observation
+        return evidence_id
+
+    def start(self, tool: str, arguments: dict):
+        # A call's position in the trace identifies it, since calls run one at a time.
+        self.emit("tool_started", index=len(self.trace), tool=tool, arguments=arguments)
+
+    def record(self, entry: TraceEntry):
+        self.trace.append(entry)
+        self.emit("tool_finished", index=len(self.trace) - 1, entry=entry.model_dump(mode="json"))
 
 
 def reasoning_node(model, ledger):
     def record_rejected(calls, outcome):
         for call in calls:
-            ledger.trace.append(TraceEntry(
+            ledger.record(TraceEntry(
                 tool=(call.get("name") or "unknown")[:100], arguments={}, outcome=outcome, latency_ms=0,
             ))
 
@@ -72,6 +90,7 @@ def tools_node(tools, ledger, timeout):
         }
         signature = json.dumps([name, args], sort_keys=True)
         started = monotonic()
+        ledger.start(name[:100], sanitized)
         evidence_id = None
         stop = None
         outcome = "unavailable"
@@ -86,16 +105,22 @@ def tools_node(tools, ledger, timeout):
                     observation = await tools.call(name, args)
                 if len(observation.model_dump_json()) > 32_000:
                     raise ValueError("Observation exceeds the size limit")
+            except asyncio.CancelledError:
+                # The investigation ran out of time. Keep the unfinished call in the trace.
+                ledger.record(TraceEntry(
+                    tool=name[:100], arguments=sanitized, outcome="interrupted",
+                    latency_ms=int((monotonic() - started) * 1000),
+                ))
+                raise
             except Exception as exc:  # noqa: BLE001 - MCP failures are returned as unavailable observations.
                 logger.warning("MCP tool %s failed with %s", name, type(exc).__name__)
             else:
                 outcome = "empty" if observation.data.get("rows") == [] else "ok"
-                evidence_id = f"ev-{len(ledger.evidence) + 1}"
-                ledger.evidence[evidence_id] = observation
+                evidence_id = ledger.add_evidence(observation)
                 payload = {"evidence_id": evidence_id, **observation.model_dump(mode="json")}
         else:
             outcome = "rejected"
-        ledger.trace.append(TraceEntry(
+        ledger.record(TraceEntry(
             tool=name[:100], arguments=sanitized, outcome=outcome,
             latency_ms=int((monotonic() - started) * 1000), evidence_id=evidence_id,
         ))

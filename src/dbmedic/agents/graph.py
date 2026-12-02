@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import re
 from typing import Any, Literal
 from uuid import uuid4
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from openai import APIStatusError
 from pydantic import Field, ValidationError
@@ -26,9 +28,12 @@ SYSTEM = (
     "Choose tools based on earlier results and distinguish observed facts from hypotheses. "
     "Never propose that changes were applied. Recommend remediation for human review with verification steps. "
     "When a safe PostgreSQL fix can be expressed as one statement, include it in remediation.sql. "
-    "For missing-index fixes, target {{incident_table}} and its lookup_key column; do not invent table names. "
+    "When evidence lists sql_placeholders, write the placeholder exactly once in remediation.sql in place of that "
+    "relation name, and never pass it to a diagnostic tool. "
+    "Do not invent table names. "
     "Scope SQL to diagnosed objects; the operator will verify it in an isolated sandbox. "
-    "Cite only harness evidence IDs from tool results. Use inconclusive or partial when evidence is insufficient."
+    "Cite only harness evidence IDs from tool results. Use inconclusive or partial when evidence is insufficient. "
+    "A diagnosed status requires root_cause_hypothesis, confidence, supporting_evidence_ids and remediation."
 )
 
 
@@ -107,6 +112,37 @@ def workflow(model, tools, ledger, tool_timeout):
     return graph.compile()
 
 
+def complete_or_partial(diagnosis: ModelDiagnosis) -> ModelDiagnosis:
+    """Keep an incomplete diagnosis readable without presenting it as diagnosed."""
+    required = ("root_cause_hypothesis", "confidence", "supporting_evidence_ids", "remediation")
+    absent = [name for name in required if not getattr(diagnosis, name)]
+    if diagnosis.status != "diagnosed" or not absent:
+        return diagnosis
+    note = f"The model's diagnosis omitted: {', '.join(absent)}."
+    return diagnosis.model_copy(update={
+        "status": "partial", "missing_evidence": (note, *diagnosis.missing_evidence[:9]),
+    })
+
+
+async def collect_evidence(graph, state, budget, collect_until):
+    """Run the graph, keeping the conversation so far if collection runs out of time."""
+    try:
+        async with asyncio.timeout_at(collect_until) as scope:
+            async for current in graph.astream(
+                state, config={"recursion_limit": budget * 2 + 4}, stream_mode="values",
+            ):
+                state = current
+    except TimeoutError:
+        if not scope.expired():
+            raise
+        messages = state["messages"]
+        # Providers reject a tool request that has no matching tool result.
+        if isinstance(messages[-1], AIMessage):
+            messages = messages[:-1]
+        state = {**state, "messages": messages, "stop": "The evidence collection time limit was reached."}
+    return state
+
+
 def partial_result(incident_id, investigation_id, ledger, reason, raw_model_response=None):
     return InvestigationResult(
         report=InvestigationReport(
@@ -119,26 +155,36 @@ def partial_result(incident_id, investigation_id, ledger, reason, raw_model_resp
 
 
 async def investigate(context: InvestigationContext, model, tools, ledger, *,
-                      investigation_id=None, budget=8, tool_timeout=6) -> InvestigationResult:
+                      investigation_id=None, budget=8, tool_timeout=6, recorded=None,
+                      collect_until=None) -> InvestigationResult:
     investigation_id = investigation_id or str(uuid4())
     incident_id = context.incident.incident_id
     raw_model_response = None
     stage = "reasoning"
     try:
         graph = workflow(model, tools, ledger, tool_timeout)
-        state = await graph.ainvoke({
-            "messages": [SystemMessage(content=SYSTEM), HumanMessage(content=context.model_dump_json())],
-            "remaining": budget, "stop": None,
-        }, config={"recursion_limit": budget * 2 + 4})
+        messages = [SystemMessage(content=SYSTEM), HumanMessage(content=context.model_dump_json())]
+        if recorded is not None:
+            evidence_id = ledger.add_evidence(recorded)
+            messages.append(HumanMessage(content=(
+                "Measurements captured during the incident. Live diagnostics may no longer show these conditions "
+                "or the relations named here. "
+                + json.dumps({"evidence_id": evidence_id, **recorded.model_dump(mode="json")})
+            )))
+        state = await collect_evidence(
+            graph, {"messages": messages, "remaining": budget, "stop": None}, budget, collect_until,
+        )
         reason = state["stop"]
         stage = "synthesis"
+        ledger.emit("report_started", reason=reason)
         structured = await model.with_structured_output(
             ModelDiagnosis,
             method="function_calling",
             include_raw=True,
         ).ainvoke([
             *state["messages"],
-            HumanMessage(content=f"Evidence collection ended. {reason} Return the structured report now."),
+            HumanMessage(content=f"Evidence collection ended. {reason} "
+                                 "Diagnostic tools are closed. Return the structured report now using ModelDiagnosis."),
         ])
         if isinstance(structured, dict) and "parsed" in structured:
             raw_message = structured.get("raw")
@@ -160,6 +206,7 @@ async def investigate(context: InvestigationContext, model, tools, ledger, *,
             diagnosis = structured["parsed"]
         else:
             diagnosis = structured
+        diagnosis = complete_or_partial(diagnosis)
         report = InvestigationReport(
             investigation_id=investigation_id, incident_id=incident_id, **diagnosis.model_dump()
         )

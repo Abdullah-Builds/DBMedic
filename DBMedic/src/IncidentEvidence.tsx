@@ -6,6 +6,8 @@ import { monitoringMessage } from './monitoringMessage'
 import { useResource } from './useResource'
 
 const EVIDENCE_LIMIT = 100
+// Faults can finish in under a second. Match the margin the investigation API uses.
+const INCIDENT_PADDING_MS = 30_000
 
 function EvidenceSource<T>({ title, load, describe }: {
   title: string
@@ -75,5 +77,8 @@ function incidentWindow(startedAt?: string | null, finishedAt?: string | null) {
   const start = Date.parse(startedAt ?? '')
   const end = Date.parse(finishedAt ?? '')
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined
-  return { start: new Date(start).toISOString(), end: new Date(end).toISOString() }
+  return {
+    start: new Date(start - INCIDENT_PADDING_MS).toISOString(),
+    end: new Date(end + INCIDENT_PADDING_MS).toISOString(),
+  }
 }

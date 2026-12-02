@@ -13,6 +13,12 @@ from ..agents.schemas import InvestigationReport
 from ..remediation.engine import execute_approved_sql
 from ..sandbox.replay import recorded_incident
 
+# One plain index on the replayed table. Anything else could alter objects the checks do not cover.
+APPROVED_SQL = re.compile(
+    r"\s*CREATE\s+INDEX\s+(?:(?:IF\s+NOT\s+EXISTS\s+)?[a-z_][a-z0-9_]*\s+)?ON\s+\{\{incident_table\}\}\s*"
+    r"(?:USING\s+btree\s*)?\(\s*[a-z_][a-z0-9_]*(?:\s*,\s*[a-z_][a-z0-9_]*)*\s*\)\s*;?\s*",
+    re.IGNORECASE,
+)
 INDEX_NODES = {"Index Scan", "Index Only Scan", "Bitmap Index Scan"}
 
 
@@ -90,6 +96,8 @@ def verify_remediation(sandbox, records: Path, incident_id: str, recommendation_
             raise ValueError("Verification currently supports missing-index incidents only")
         if remediation.sql.count("{{incident_table}}") != 1:
             raise ValueError("Missing-index SQL must target {{incident_table}} exactly once")
+        if not APPROVED_SQL.fullmatch(remediation.sql):
+            raise ValueError("Missing-index SQL must be a single plain CREATE INDEX statement")
         replay = json.loads((sandbox.state_dir / "replay.json").read_text(encoding="utf-8"))
         if (replay.get("state") != "completed" or replay.get("incident_id") != incident_id
             or replay.get("snapshot_id") != snapshot_id or replay.get("scenario") != incident_scenario):

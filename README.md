@@ -65,8 +65,10 @@ The API reads monitoring data from `ELASTICSEARCH_URL` (default `http://localhos
 
 - `GET /api/v1/postgresql/logs?level=error&limit=100` returns normalized PostgreSQL log evidence.
 - `GET /api/v1/monitoring/events?dataset=postgresql.activity` returns monitoring events.
-- `GET /api/v1/incidents` combines Elasticsearch error events with fault-injection records from `data/fault_injections/incidents.jsonl`.
-- All three endpoints accept an ISO-8601 `since` timestamp. Limits range from 1 to 500.
+- `GET /api/v1/incidents` returns completed fault-injection records from `data/fault_injections/incidents.jsonl`.
+- `POST /api/v1/investigations` returns one complete report. `POST /api/v1/investigations/stream` runs the same investigation and sends newline-delimited JSON: `tool_started`, `tool_finished` and `report_started` events, then one `result` or `error`. Blank lines are heartbeats. Closing the connection cancels the run.
+- Investigations of fault-injection incidents include the measurements recorded during the run as evidence, without scenario labels.
+- The three GET endpoints accept an ISO-8601 `since` timestamp. Limits range from 1 to 500.
 
 ## PostgreSQL monitoring
 
