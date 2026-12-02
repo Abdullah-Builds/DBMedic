@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { BenchmarkPanel } from './BenchmarkPanel'
 import { PanelFeedback, type PanelStatus } from './PanelFeedback'
 import { InvestigationPanel } from './InvestigationPanel'
 import { IncidentEvidence } from './IncidentEvidence'
@@ -538,9 +539,7 @@ export default function App() {
           {view === 'benchmarks' && (
             <div className="full-view">
               <h1>Benchmarks</h1>
-              <section className="panel">
-                <p className="empty-state">Benchmark comparisons are not available yet.</p>
-              </section>
+              <BenchmarkPanel />
             </div>
           )}
         </main>
