@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api } from './api'
 import type { Incident, LogEntry, MonitoringEvent } from './api'
+import { BenchmarkPanel } from './BenchmarkPanel'
 import { useResource } from './useResource'
 
 // ─── Utilities ────────────────────────────────────────────────────────────────
@@ -501,9 +502,7 @@ export default function App() {
           {view === 'benchmarks' && (
             <div className="full-view">
               <h1>Benchmarks</h1>
-              <section className="panel">
-                <p className="empty-state">Benchmark comparisons are not available yet.</p>
-              </section>
+              <BenchmarkPanel />
             </div>
           )}
         </main>
