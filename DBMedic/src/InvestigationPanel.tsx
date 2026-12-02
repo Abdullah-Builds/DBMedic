@@ -35,6 +35,7 @@ function LiveProgress({ progress, pending }: { progress: Progress; pending: bool
   const { calls, reporting } = progress
   const running = calls.some(call => !call.entry)
   return <>
+    {pending && <div className="activity-matrix" aria-hidden="true" />}
     {pending && <p role="status" className="investigation-activity">
       {reporting ? 'Preparing the final report…'
         : running ? 'Running a diagnostic…'

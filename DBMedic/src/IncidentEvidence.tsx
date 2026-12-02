@@ -15,8 +15,10 @@ function EvidenceSource<T>({ title, load, describe }: {
   describe: (event: T) => string
 }) {
   const result = useResource(load, 0, 0)
-  return <section className="panel">
-    <h3>{title}</h3>
+  const count = result.status === 'ready' ? result.data.events.length : undefined
+  return <details className="panel evidence-source">
+    <summary><h3>{title}</h3>{count !== undefined && <span>{count === 1 ? '1 record' : `${count} records`}</span>}
+      {result.status === 'failed' && <span>Unavailable</span>}</summary>
     {result.status === 'loading' && <p>Loading {title}…</p>}
     <PanelFeedback status={result.status} unavailable={`${title} unavailable.`}
       empty={result.status === 'ready' && result.data.events.length === 0}>
@@ -30,7 +32,7 @@ function EvidenceSource<T>({ title, load, describe }: {
         ))}</ul>
       )}
     </>}
-  </section>
+  </details>
 }
 
 function describeMetric(event: MonitoringEvent) {
