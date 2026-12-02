@@ -91,6 +91,10 @@ class ProviderRejection(Exception):
         super().__init__(message)
 
 
+class ProviderRateLimit(Exception):
+    """The model provider rejected a request because of its rate limit."""
+
+
 def workflow(model, tools, ledger, tool_timeout):
     def route(state: RunState):
         return END if state["stop"] else "collect"
@@ -196,6 +200,7 @@ async def investigate(context: InvestigationContext, model, tools, ledger, *,
                 investigation_id,
                 retry_after or "unspecified",
             )
+            raise ProviderRateLimit(reason) from None
         else:
             reason = "The model could not complete a valid evidence-backed report."
             logger.warning("Investigation %s ended with %s", investigation_id, type(exc).__name__)

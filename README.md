@@ -53,6 +53,25 @@ The API reads monitoring data from `ELASTICSEARCH_URL` (default `http://localhos
 - `GET /api/v1/incidents` combines Elasticsearch error events with fault-injection records from `data/fault_injections/incidents.jsonl`.
 - All three endpoints accept an ISO-8601 `since` timestamp. Limits range from 1 to 500.
 
+### Offline investigations
+
+The investigation API supports three modes through `DBMEDIC_INVESTIGATION_MODE` in
+`.env`. Restart FastAPI after changing it.
+
+- `groq` (default) uses the hosted model and returns a partial result if it is
+  rate limited. Use this mode for live model benchmarks.
+- `auto` uses Groq first and switches to the offline investigation if Groq
+  responds with HTTP 429 during reasoning or report generation.
+- `offline` uses local incident records only. Set `DBMEDIC_TARGET_DATABASE` to
+  the database you are investigating. This mode needs no Groq API key or
+  diagnostic MCP connection.
+
+All three use `POST /api/v1/investigations` and return the same report format.
+Offline mode can diagnose a completed missing-index demo using its recorded
+PostgreSQL query plans. It identifies itself in the completion reason and returns
+an inconclusive result when the records do not support a diagnosis. The proposed
+SQL is a candidate for sandbox verification.
+
 ## PostgreSQL monitoring
 
 Ensure `.env` defines the PostgreSQL and monitoring values shown in `.env.example`, with unique passwords. Then start the database and monitoring stack from the repository root:
