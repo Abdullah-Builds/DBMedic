@@ -70,6 +70,42 @@ The API reads monitoring data from `ELASTICSEARCH_URL` (default `http://localhos
 - Investigations of fault-injection incidents include the measurements recorded during the run as evidence, without scenario labels.
 - The three GET endpoints accept an ISO-8601 `since` timestamp. Limits range from 1 to 500.
 
+### Offline investigations
+
+The investigation API supports three modes through `DBMEDIC_INVESTIGATION_MODE` in
+`.env`. Restart FastAPI after changing it.
+
+- `groq` (default) uses the hosted model and reports provider failures. Use this
+  mode for live model benchmarks.
+- `auto` tries Groq, then Gemini if `GEMINI_API_KEY` is set, then OpenRouter if
+  `OPENROUTER_API_KEY` is set. They share `DBMEDIC_DEADLINE_SECONDS`. If a live run breaks (rate limit, provider rejection or
+  outage, missing API key, diagnostic tools that cannot start, deadline, or an
+  unusable report), it moves to the next provider and finally to an offline replay.
+  `scripts/start-dev.sh` uses this mode when none is set.
+- `offline` uses local incident records only. It needs no Groq API key or
+  diagnostic MCP connection. Set `DBMEDIC_TARGET_DATABASE` in every mode.
+
+Gemini defaults to `gemini-3.8-flash`, which has a free tier in Google AI Studio.
+Use a key from a project without billing to stay on it. Google may use free-tier
+content to improve its products, and investigations send incident details and
+diagnostic results, so use it only with demo data.
+
+OpenRouter defaults to `nvidia/nemotron-3.5-super-vl:free`. Free models there are
+limited to 20 requests a minute and 50 a day without purchased credits, and their
+hosts may store or train on prompts. Free models change often, so set
+`DBMEDIC_OPENROUTER_MODEL` to one that supports tools and structured outputs if
+the default is withdrawn.
+
+Invalid settings still return HTTP 503 in every mode. `auto` also needs the live
+diagnostic settings.
+
+The replay shows `recorded_*` steps that read measurements saved by the fault
+injector. They are not live database calls. The result has `mode: "offline"` and
+the completion reason says why the live run failed. Calls that finished before a
+failure stay in the trace. Offline replay can diagnose a missing-index demo from
+its recorded query plans. Other incidents return an inconclusive result. The
+proposed SQL is a candidate for sandbox verification.
+
 ## PostgreSQL monitoring
 
 Ensure `.env` defines the PostgreSQL and monitoring values shown in `.env.example`, with unique passwords. Then start the database and monitoring stack from the repository root:

@@ -76,7 +76,7 @@ if [[ ! -x "$python" ]]; then
 fi
 
 if "$install" || ! "$python" -c '
-import uvicorn, fastapi, portalocker
+import uvicorn, fastapi, portalocker, langchain_google_genai
 from elasticsearch import __version__
 raise SystemExit(__version__[0] != 8)
 ' >/dev/null 2>&1; then
@@ -102,6 +102,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Local demos fall back when a provider fails, unless a mode is chosen explicitly.
+if [[ -z "${DBMEDIC_INVESTIGATION_MODE:-}" ]] &&
+  ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?DBMEDIC_INVESTIGATION_MODE[[:space:]]*=' .env; then
+  export DBMEDIC_INVESTIGATION_MODE=auto
+fi
 
 DBMEDIC_ENABLE_SIMULATION=1 "$python" -m uvicorn src.dbmedic.main:app --host 127.0.0.1 --port 8000 &
 api_pid=$!

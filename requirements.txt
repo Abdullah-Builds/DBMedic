@@ -3,6 +3,7 @@ uvicorn[standard]
 langgraph
 langchain
 langchain-openai
+langchain-google-genai>=4,<5
 openai
 sqlalchemy
 psycopg[binary]

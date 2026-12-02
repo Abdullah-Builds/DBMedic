@@ -56,6 +56,7 @@ export type InvestigationResult = {
   }>
   trace: TraceEntry[]
   completion_reason: string
+  mode?: 'live' | 'offline'
 }
 
 function diagnosticToken(value: unknown) {
